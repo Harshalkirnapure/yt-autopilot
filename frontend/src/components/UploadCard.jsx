@@ -3,6 +3,12 @@ import { useStudio } from '../studio/StudioContext.jsx';
 import { PRIVACY_OPTIONS } from '../constants.js';
 import { Card } from './Card.jsx';
 
+const AUDIT_LABELS = {
+  approve: 'Approved',
+  publish: 'Published',
+  revert: 'Reverted',
+};
+
 export function UploadCard() {
   const {
     youtube,
@@ -14,6 +20,7 @@ export function UploadCard() {
     auditPassed,
     approvedAt,
     approvalText,
+    audit,
     publishNote,
     uploadVideo,
     approveVideo,
@@ -124,6 +131,41 @@ export function UploadCard() {
         {busy.publish ? 'Publishing…' : 'Publish (requires audit)'}
       </button>
       <p className="hint">{publishNote}</p>
+
+      <div className="divider" />
+      <div className="subhead">Approval audit trail</div>
+
+      {audit.length === 0 ? (
+        <p className="meta">
+          Nothing signed off yet. Every approval, publication and revert is appended here with the
+          credential's name, session, IP, time, YouTube video id and pipeline run, and cannot be
+          edited afterwards.
+        </p>
+      ) : (
+        <ul className="audit">
+          {audit.map((entry) => (
+            <li key={entry.id} className={`audit-row audit-${entry.action}`}>
+              <span className="audit-action">{AUDIT_LABELS[entry.action] || entry.action}</span>
+              <span className="audit-when">{new Date(entry.created_at).toLocaleString()}</span>
+              <span className="audit-actor">{entry.actor}</span>
+              <span className="audit-refs">
+                {entry.actor_session ? (
+                  <code title={entry.actor_session}>
+                    {entry.actor_session.startsWith('token:') ? 'token' : 'session'}{' '}
+                    {entry.actor_session.replace(/^(cookie|token):/, '').slice(0, 8)}
+                  </code>
+                ) : null}
+                {entry.actor_ip ? <code>{entry.actor_ip}</code> : null}
+                {entry.youtube_video_id ? <code>youtube {entry.youtube_video_id}</code> : null}
+                {entry.pipeline_run_id ? (
+                  <code>run {entry.pipeline_run_id.slice(0, 8)}</code>
+                ) : null}
+                {entry.privacy_status ? <code>{entry.privacy_status}</code> : null}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </Card>
   );
 }

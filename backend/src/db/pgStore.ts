@@ -4,12 +4,14 @@ import { notFound } from '../utils/errors.js';
 import { decryptSecret, encryptSecret } from '../utils/tokenCipher.js';
 import { applyApprovalRule } from './approval.js';
 import type {
+  AuditEntry,
   CreateVideoInput,
   FinishPipelineRunPatch,
   JobPatch,
   JobRow,
   LogRow,
   PipelineRunRow,
+  RecordAuditInput,
   SaveTokensInput,
   StartPipelineRunInput,
   Store,
@@ -54,6 +56,7 @@ const VIDEO_COLUMNS: Record<keyof VideoPatch, string> = {
   uploaded_at: 'uploaded_at',
   approved_at: 'approved_at',
   approved_by: 'approved_by',
+  archived_at: 'archived_at',
 };
 
 const JOB_COLUMNS: Record<keyof JobPatch, string> = {
@@ -127,9 +130,10 @@ export class PgStore implements Store {
     return row;
   }
 
+  /** Newest first, archived drafts excluded: they are put away, not offered for new work. */
   async listVideos(limit = 20): Promise<VideoRow[]> {
     const { rows } = await this.pool.query<VideoRow>(
-      'SELECT * FROM videos ORDER BY created_at DESC LIMIT $1',
+      'SELECT * FROM videos WHERE archived_at IS NULL ORDER BY created_at DESC LIMIT $1',
       [limit],
     );
     return rows;
@@ -442,6 +446,48 @@ export class PgStore implements Store {
        ORDER BY uploaded_at ASC
        LIMIT $2`,
       [cutoff, limit],
+    );
+    return rows;
+  }
+
+  /**
+   * Append-only: there is deliberately no update or delete counterpart, and a trigger on the table
+   * rejects both, so a mistake or a compromised writer cannot rewrite an approval.
+   */
+  async recordAudit(input: RecordAuditInput): Promise<AuditEntry> {
+    if (!isUuid(input.videoId)) throw notFound(`Video ${input.videoId} not found.`);
+    // The pipeline run is resolved inside the insert: the trail records the run that produced this
+    // video now, and a later run that points at the same video cannot change an existing line.
+    const { rows } = await this.pool.query<AuditEntry>(
+      `INSERT INTO approval_audit
+         (video_id, action, actor, actor_session, actor_ip, youtube_video_id, pipeline_run_id,
+          privacy_status, note)
+       VALUES ($1, $2, $3, $4, $5, $6,
+         COALESCE($7::uuid, (SELECT id FROM pipeline_runs WHERE video_id = $1 ORDER BY started_at DESC LIMIT 1)),
+         $8, $9)
+       RETURNING *`,
+      [
+        input.videoId,
+        input.action,
+        input.actor,
+        input.actorSession,
+        input.actorIp,
+        input.youtubeVideoId ?? null,
+        input.pipelineRunId ?? null,
+        input.privacyStatus ?? null,
+        input.note ?? null,
+      ],
+    );
+    const row = rows[0];
+    if (!row) throw notFound(`Video ${input.videoId} not found.`);
+    return row;
+  }
+
+  async listAudit(videoId: string, limit = 20): Promise<AuditEntry[]> {
+    if (!isUuid(videoId)) return [];
+    const { rows } = await this.pool.query<AuditEntry>(
+      'SELECT * FROM approval_audit WHERE video_id = $1 ORDER BY created_at DESC LIMIT $2',
+      [videoId, limit],
     );
     return rows;
   }

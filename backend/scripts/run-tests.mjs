@@ -51,6 +51,7 @@ const files = [
   'test/reconciliation.test.ts',
   'test/publish.test.ts',
   'test/disclosure.test.ts',
+  'test/endToEnd.test.ts',
 ].map((file) => path.join(root, file));
 
 // One file at a time: they share the uploads directory, and the startup-cleanup and render tests

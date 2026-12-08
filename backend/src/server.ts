@@ -135,7 +135,11 @@ export async function buildServer(options: BuildServerOptions = {}): Promise<Fas
     });
   });
 
-  await app.register(registerRoutes, { uploadDependencies: options.uploadDependencies });
+  await app.register(registerRoutes, {
+    uploadDependencies: options.uploadDependencies,
+    setPrivacy: options.setPrivacy,
+    render: options.render,
+  });
 
   return app;
 }

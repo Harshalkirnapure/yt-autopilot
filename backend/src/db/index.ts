@@ -5,6 +5,7 @@ import { assertProductionStoreConfig, assertTokenEncryptionConfig, config, paths
 import { logger } from '../utils/logger.js';
 import { sleep } from '../utils/retry.js';
 import { MemoryStore } from './memoryStore.js';
+import { MongoStore } from './mongoStore.js';
 import { PgStore } from './pgStore.js';
 import type { Store } from './types.js';
 
@@ -14,6 +15,7 @@ pg.types.setTypeParser(1114, (value: string) => new Date(`${value}Z`).toISOStrin
 pg.types.setTypeParser(20, (value: string) => Number(value)); // int8 -> number
 
 let pool: pg.Pool | null = null;
+let mongoStore: MongoStore | null = null;
 let store: Store | null = null;
 
 function schemaPath(): string {
@@ -45,15 +47,22 @@ async function connectWithRetry(client: pg.Pool, attempts = 5): Promise<void> {
 export async function initStore(): Promise<Store> {
   if (store) return store;
 
-  // Both guards run before a connection is opened or a request is accepted. The store check comes
-  // first so a production boot missing DATABASE_URL names that variable, not this one.
-  assertProductionStoreConfig({ nodeEnv: config.nodeEnv, databaseUrl: config.databaseUrl });
-  // Production must not write OAuth tokens in plaintext, and a malformed key must fail here rather
-  // than on the first token refresh.
+  assertProductionStoreConfig({ nodeEnv: config.nodeEnv, databaseUrl: config.databaseUrl || config.mongoUrl });
   assertTokenEncryptionConfig({ nodeEnv: config.nodeEnv, tokenEncryptionKey: config.tokenEncryptionKey });
 
+  const mongoUrl = config.mongoUrl;
+  if (mongoUrl) {
+    logger.info('Connecting to MongoDB...');
+    const ms = new MongoStore(mongoUrl);
+    await ms.connect();
+    mongoStore = ms;
+    store = ms;
+    logger.info('MongoDB connected.');
+    return store;
+  }
+
   if (!config.databaseUrl) {
-    logger.warn('DATABASE_URL is not set — using the in-memory dev store. Data is lost on restart.');
+    logger.warn('DATABASE_URL/MONGODB_URI is not set — using the in-memory dev store. Data is lost on restart.');
     store = new MemoryStore();
     return store;
   }
@@ -83,10 +92,18 @@ export function getPool(): pg.Pool | null {
   return pool;
 }
 
+export function getMongoStore(): MongoStore | null {
+  return mongoStore;
+}
+
 export async function closeStore(): Promise<void> {
   if (pool) {
     await pool.end();
     pool = null;
+  }
+  if (mongoStore) {
+    await mongoStore.close();
+    mongoStore = null;
   }
   store = null;
 }

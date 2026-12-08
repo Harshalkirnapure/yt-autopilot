@@ -248,6 +248,60 @@ body {
   margin: 18px 0;
 }
 
+/* Append-only approval trail in the Upload card. */
+.audit {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.audit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0b111a;
+  font-size: 11.5px;
+  color: #8fa0b6;
+}
+
+.audit-action {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.audit-approve .audit-action {
+  color: var(--ok);
+}
+
+.audit-revert .audit-action {
+  color: var(--warn);
+}
+
+.audit-actor {
+  color: var(--text);
+}
+
+.audit-refs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.audit-refs code {
+  font-size: 10.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #131b26;
+  border: 1px solid var(--line);
+}
+
 /* ----------------------------------------------------------------- fields */
 
 .fields {

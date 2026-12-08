@@ -6,7 +6,34 @@ import {
   assertProductionStoreConfig,
   assertTokenEncryptionConfig,
   inlineRenderWarning,
+  parseApproverTokens,
 } from '../src/config.js';
+
+/* -------------------------------------------------------------------------- */
+/* Approver credentials (the audit trail's "who")                            */
+/* -------------------------------------------------------------------------- */
+
+test('APPROVER_TOKENS maps each token to one fixed name', () => {
+  assert.deepEqual(parseApproverTokens('Priya=token-one-123456,raj = token-two-123456', 'owner'), [
+    { name: 'Priya', token: 'token-one-123456' },
+    { name: 'raj', token: 'token-two-123456' },
+  ]);
+  assert.deepEqual(parseApproverTokens('', 'owner'), [], 'unset means no per-person credentials');
+});
+
+test('APPROVER_TOKENS rejects malformed entries, weak tokens and duplicate names', () => {
+  assert.throws(() => parseApproverTokens('no-separator', 'owner'), /name=token/);
+  assert.throws(() => parseApproverTokens('priya=short', 'owner'), /at least 16 characters/);
+  assert.throws(
+    () => parseApproverTokens('a=token-one-123456,a=token-two-123456', 'owner'),
+    /configured twice/,
+  );
+  assert.throws(
+    () => parseApproverTokens('Owner=token-one-123456', 'owner'),
+    /configured twice/,
+    'a per-person token must not shadow the shared API_TOKEN identity',
+  );
+});
 
 const VALID_KEY = '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0';
 

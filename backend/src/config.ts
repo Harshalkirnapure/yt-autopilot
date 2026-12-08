@@ -88,6 +88,57 @@ function resolveApiToken(): { token: string; source: 'env' | 'file' } {
 
 const apiToken = resolveApiToken();
 
+const approverName = envString('APPROVER_NAME', process.env.USERNAME ?? process.env.USER ?? 'owner');
+
+export interface ApproverCredential {
+  /** Immutable display name recorded when this token approves or publishes. */
+  name: string;
+  /** The credential itself (sent as `Authorization: Bearer` or pasted at sign-in). */
+  token: string;
+}
+
+/**
+ * `APPROVER_TOKENS="priya=<token>,raj=<token>"`: one credential per person, because a single shared
+ * token can only ever name one approver. Names must be unique and must differ from `APPROVER_NAME`
+ * (which is the operator identity behind `API_TOKEN`), otherwise two people would share a name and
+ * the audit trail would be ambiguous. Tokens shorter than 16 characters are rejected: a weak
+ * credential is not an identity. Malformed input throws at startup rather than at first use.
+ */
+export function parseApproverTokens(raw: string, primaryName = ''): ApproverCredential[] {
+  const credentials: ApproverCredential[] = [];
+  const taken = new Set(primaryName.trim().toLowerCase() ? [primaryName.trim().toLowerCase()] : []);
+
+  for (const entry of raw.split(',')) {
+    const trimmed = entry.trim();
+    if (trimmed === '') continue;
+
+    const separator = trimmed.indexOf('=');
+    if (separator <= 0) {
+      throw new Error(`APPROVER_TOKENS entry "${trimmed}" must look like name=token.`);
+    }
+
+    const name = trimmed.slice(0, separator).trim();
+    const token = trimmed.slice(separator + 1).trim();
+    if (name === '') {
+      throw new Error('APPROVER_TOKENS: every entry needs a name, as name=token.');
+    }
+    if (token.length < 16) {
+      throw new Error(`APPROVER_TOKENS: the token for "${name}" must be at least 16 characters.`);
+    }
+
+    const key = name.toLowerCase();
+    if (taken.has(key)) {
+      throw new Error(
+        `APPROVER_TOKENS: "${name}" is configured twice (or matches APPROVER_NAME), so two people would share one recorded name.`,
+      );
+    }
+    taken.add(key);
+    credentials.push({ name, token });
+  }
+
+  return credentials;
+}
+
 const port = envNumber('PORT', 3000);
 const publicBaseUrl = envString('PUBLIC_BASE_URL', `http://localhost:${port}`);
 
@@ -102,10 +153,13 @@ export const config = {
   apiToken: apiToken.token,
   apiTokenSource: apiToken.source,
   apiTokenFile,
-  approverName: envString('APPROVER_NAME', process.env.USERNAME ?? process.env.USER ?? 'owner'),
+  // Identity recorded for the shared API_TOKEN. Per-person tokens are `approverTokens` below.
+  approverName,
+  approverTokens: parseApproverTokens(envString('APPROVER_TOKENS'), approverName),
 
   // Persistence
   databaseUrl: envString('DATABASE_URL'),
+  mongoUrl: envString('MONGODB_URI'),
   databaseSsl: envBool('DATABASE_SSL', false),
   // Encrypts the YouTube OAuth access/refresh tokens in `oauth_tokens` (required in production).
   tokenEncryptionKey: envString('TOKEN_ENCRYPTION_KEY'),
@@ -180,9 +234,9 @@ export function assertProductionStoreConfig(input: { nodeEnv: string; databaseUr
   if (!isProduction || input.databaseUrl.trim() !== '') return;
 
   throw new Error(
-    'Refusing to start: NODE_ENV=production requires DATABASE_URL. ' +
+    'Refusing to start: NODE_ENV=production requires DATABASE_URL or MONGODB_URI. ' +
       'The in-memory store is development-only and would lose every video, log and approval on restart, ' +
-      'while resetting the topic and clip dedupe ledgers. Set DATABASE_URL (see backend/.env.example) ' +
+      'while resetting the topic and clip dedupe ledgers. Set DATABASE_URL or MONGODB_URI (see backend/.env.example) ' +
       'or unset NODE_ENV to run in development.',
   );
 }
@@ -256,7 +310,7 @@ export interface ConfigStatus {
 
 export function configStatus(): ConfigStatus {
   return {
-    database: config.databaseUrl ? 'postgres' : 'memory',
+    database: config.mongoUrl ? 'mongo' : config.databaseUrl ? 'postgres' : 'memory',
     redis: config.redisUrl ? 'configured' : 'inline',
     gemini: Boolean(config.geminiApiKey),
     pexels: Boolean(config.pexelsApiKey),

@@ -28,6 +28,8 @@ export type VideoRow = {
   uploaded_at: string | null;
   approved_at: string | null;
   approved_by: string | null;
+  /** Soft delete: set instead of deleting the row, because its audit trail must survive. */
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -60,6 +62,11 @@ export interface VideoPatch {
   uploaded_at?: string | null;
   approved_at?: string | null;
   approved_by?: string | null;
+  /**
+   * Soft delete. Deliberately not an approved-content field (./approval.ts): putting a draft away
+   * does not change what a human reviewed, so it keeps its approval and its audit trail.
+   */
+  archived_at?: string | null;
 }
 
 export interface CreateVideoInput {
@@ -127,6 +134,47 @@ export interface FinishPipelineRunPatch {
   error?: string | null;
 }
 
+export type AuditAction = 'approve' | 'publish' | 'revert';
+
+/**
+ * One append-only line of the approval audit trail: who decided what, when, about which YouTube
+ * video and which pipeline run. Written in addition to `videos.approved_at`/`approved_by`, because
+ * those two columns are cleared by any later edit and therefore prove nothing after the fact.
+ */
+export type AuditEntry = {
+  id: string;
+  video_id: string;
+  action: AuditAction;
+  actor: string;
+  /** `cookie:<uuid>` or `token:<name>`: the credential that authenticated the decision. */
+  actor_session: string | null;
+  /** Client IP of the request that made the decision. */
+  actor_ip: string | null;
+  youtube_video_id: string | null;
+  pipeline_run_id: string | null;
+  privacy_status: string | null;
+  note: string | null;
+  created_at: string;
+};
+
+export interface RecordAuditInput {
+  videoId: string;
+  action: AuditAction;
+  actor: string;
+  /**
+   * Required so an actor is never just a string: the authenticated credential (session or token)
+   * behind the name, as written by `auditActor(request)`.
+   */
+  actorSession: string;
+  /** Required: the client IP the request came from. */
+  actorIp: string;
+  youtubeVideoId?: string | null;
+  /** Defaults to the newest pipeline run for the video, resolved in the same insert. */
+  pipelineRunId?: string | null;
+  privacyStatus?: string | null;
+  note?: string | null;
+}
+
 export type TokenRow = {
   id: string;
   access_token: string | null;
@@ -170,7 +218,7 @@ export interface SaveTokensInput {
 }
 
 export interface Store {
-  readonly mode: 'postgres' | 'memory';
+  readonly mode: 'postgres' | 'mongo' | 'memory';
 
   createVideo(input: CreateVideoInput): Promise<VideoRow>;
   getVideo(id: string): Promise<VideoRow | null>;
@@ -222,6 +270,14 @@ export interface Store {
    * any other process) already holds the lock.
    */
   acquirePipelineLock(): Promise<(() => Promise<void>) | null>;
+
+  /**
+   * Append one audit line. Never updates or deletes: the history is the evidence. The pipeline run
+   * that produced the video is captured at insert time, so a later run cannot rewrite it.
+   */
+  recordAudit(input: RecordAuditInput): Promise<AuditEntry>;
+  /** Newest-first audit lines for one video. */
+  listAudit(videoId: string, limit?: number): Promise<AuditEntry[]>;
 
   /** Atomic quota reservation: check quota, duplicate and in-flight state in one store operation. */
   claimUploadSlot(videoId: string, options: UploadClaimOptions): Promise<UploadClaim>;

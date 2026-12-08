@@ -28,6 +28,7 @@ function statusCodeOf(error: unknown): number | undefined {
 }
 
 const TABLES = [
+  'approval_audit',
   'pipeline_runs',
   'render_jobs',
   'job_logs',
@@ -262,6 +263,38 @@ test('deleting a video cascades to its logs and render jobs', async () => {
   assert.deepEqual(await store.listLogs(video.id), []);
 });
 
+test('a video with audit history cannot be deleted, only archived', async () => {
+  const video = await store.createVideo({ topic: 'Evidence outlives the row' });
+  await store.recordAudit({
+    videoId: video.id,
+    action: 'approve',
+    actor: 'Priya Reviewer',
+    actorSession: 'token:test-db',
+    actorIp: '203.0.113.10',
+  });
+
+  // RESTRICT, not CASCADE: the evidence must not disappear with the video it describes.
+  await assert.rejects(
+    () => pool().query('DELETE FROM videos WHERE id = $1', [video.id]),
+    /violates foreign key constraint/i,
+  );
+
+  const archived = await store.updateVideo(video.id, { archived_at: new Date().toISOString() });
+  assert.ok(archived.archived_at, 'archiving is the supported way to retire a video');
+  assert.equal(
+    (await store.listVideos(100)).some((row) => row.id === video.id),
+    false,
+    'an archived video drops out of the draft list',
+  );
+  assert.equal((await store.listAudit(video.id)).length, 1, 'and its trail is untouched');
+
+  const stored = await pool().query<{ archived_at: string | null }>(
+    'SELECT archived_at FROM videos WHERE id = $1',
+    [video.id],
+  );
+  assert.ok(stored.rows[0]?.archived_at, 'the soft delete is persisted');
+});
+
 /* -------------------------------------------------------------------------- */
 /* Approval rule in real SQL                                                  */
 /* -------------------------------------------------------------------------- */
@@ -302,6 +335,62 @@ test('bookkeeping writes keep an approval, and a re-render voids it', async () =
   const rerendered = await store.updateVideo(video.id, { video_path: 'C:/fake/b.mp4' });
   assert.equal(rerendered.approved_at, null);
   assert.equal(rerendered.approved_by, null);
+});
+
+test('the audit trail records the approver, video and run, and survives a content edit', async () => {
+  const video = await store.createVideo({ topic: 'Audit trail' });
+  const run = await store.startPipelineRun({ trigger: 'cron' });
+  await store.finishPipelineRun(run.id, { status: 'completed', videoId: video.id });
+
+  const entry = await store.recordAudit({
+    videoId: video.id,
+    action: 'approve',
+    actor: 'Priya Reviewer',
+    actorSession: 'cookie:test-db',
+    actorIp: '203.0.113.10',
+    youtubeVideoId: 'yt-audit-1',
+  });
+  assert.equal(entry.pipeline_run_id, run.id, 'the producing run is captured at insert time');
+  assert.ok(entry.created_at);
+  assert.equal(entry.actor_session, 'cookie:test-db', 'the credential behind the actor is stored');
+  assert.equal(entry.actor_ip, '203.0.113.10', 'and the client IP it came from');
+
+  const approved = await store.updateVideo(video.id, {
+    approved_at: new Date().toISOString(),
+    approved_by: 'Priya Reviewer',
+  });
+  assert.ok(approved.approved_at);
+  await store.updateVideo(video.id, { seo_title: 'Edited after approval' });
+
+  const trail = await store.listAudit(video.id);
+  assert.equal(trail.length, 1, 'the cleared row did not take the history with it');
+  assert.equal(trail[0]?.actor, 'Priya Reviewer');
+  assert.equal(trail[0]?.youtube_video_id, 'yt-audit-1');
+});
+
+test('approval_audit rejects UPDATE and DELETE in the database', async () => {
+  const video = await store.createVideo({ topic: 'Append only' });
+  const entry = await store.recordAudit({
+    videoId: video.id,
+    action: 'approve',
+    actor: 'Priya Reviewer',
+    actorSession: 'token:test-db',
+    actorIp: '203.0.113.10',
+  });
+
+  await assert.rejects(
+    () => pool().query('UPDATE approval_audit SET actor = $2 WHERE id = $1', [entry.id, 'Someone else']),
+    /append-only/i,
+  );
+  await assert.rejects(
+    () => pool().query('DELETE FROM approval_audit WHERE id = $1', [entry.id]),
+    /append-only/i,
+  );
+
+  const stored = await pool().query<{ actor: string }>('SELECT actor FROM approval_audit WHERE id = $1', [
+    entry.id,
+  ]);
+  assert.equal(stored.rows[0]?.actor, 'Priya Reviewer', 'the evidence is unchanged');
 });
 
 /* -------------------------------------------------------------------------- */
@@ -587,7 +676,7 @@ test('the approve route writes approved_by through PgStore', async () => {
   const login = await app.inject({
     method: 'POST',
     url: '/api/login',
-    payload: { token: 'test-token', name: 'Priya Reviewer' },
+    payload: { token: 'test-token' },
   });
   assert.equal(login.statusCode, 200);
   const setCookie = login.headers['set-cookie'];
@@ -602,18 +691,25 @@ test('the approve route writes approved_by through PgStore', async () => {
     payload: { approved: true },
   });
   assert.equal(approved.statusCode, 200);
-  assert.equal(approved.json().video.approved_by, 'Priya Reviewer');
+  assert.equal(approved.json().video.approved_by, config.approverName);
 
   const stored = await pool().query<{ approved_by: string | null; approved_at: string | null }>(
     'SELECT approved_by, approved_at FROM videos WHERE id = $1',
     [video.id],
   );
-  assert.equal(stored.rows[0]?.approved_by, 'Priya Reviewer');
+  assert.equal(stored.rows[0]?.approved_by, config.approverName);
   assert.ok(stored.rows[0]?.approved_at);
+
+  // The route writes the credential and the client IP, not the caller.
+  const audit = await store.listAudit(video.id);
+  assert.equal(audit[0]?.action, 'approve');
+  assert.equal(audit[0]?.actor, config.approverName);
+  assert.match(audit[0]?.actor_session ?? '', /^cookie:/, 'the approving session is recorded');
+  assert.equal(audit[0]?.actor_ip, '127.0.0.1');
 
   const logs = await store.listLogs(video.id, 10);
   assert.ok(
-    logs.some((row) => row.message?.includes('Priya Reviewer')),
+    logs.some((row) => row.message?.includes(config.approverName)),
     'the approval log names the approver',
   );
 });

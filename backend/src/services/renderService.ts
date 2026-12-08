@@ -70,7 +70,24 @@ export interface EnqueueResult {
   mode: 'queue' | 'inline';
 }
 
-export async function enqueueRender(videoId: string): Promise<EnqueueResult> {
+/**
+ * The inline render step (FFmpeg + Pexels). Only a test ever passes a different one, so the flow can
+ * run end-to-end without the binaries or a clip source; production always gets `renderVideo`. The
+ * BullMQ worker path is unaffected and always renders for real.
+ *
+ * `typeof renderVideo` rather than a copied signature: if the renderer's contract changes, the seam
+ * and every stub fail to compile instead of drifting.
+ */
+export type RenderFn = typeof renderVideo;
+
+export interface EnqueueOptions {
+  render?: RenderFn;
+}
+
+export async function enqueueRender(
+  videoId: string,
+  options: EnqueueOptions = {},
+): Promise<EnqueueResult> {
   const store = getStore();
   const video = await store.getVideo(videoId);
   if (!video) throw notFound(`Video ${videoId} not found.`);
@@ -98,7 +115,7 @@ export async function enqueueRender(videoId: string): Promise<EnqueueResult> {
   }
 
   setImmediate(() => {
-    void processRenderJob(job.id, videoId).catch((error: unknown) =>
+    void processRenderJob(job.id, videoId, options.render).catch((error: unknown) =>
       logger.error(`Inline render job ${job.id} failed: ${errorMessage(error)}`),
     );
   });
@@ -107,7 +124,11 @@ export async function enqueueRender(videoId: string): Promise<EnqueueResult> {
 }
 
 /** Shared by the BullMQ worker and the inline fallback. */
-export async function processRenderJob(jobId: string, videoId: string): Promise<void> {
+export async function processRenderJob(
+  jobId: string,
+  videoId: string,
+  render: RenderFn = renderVideo,
+): Promise<void> {
   const store = getStore();
   const video = await store.getVideo(videoId);
   if (!video) throw notFound(`Video ${videoId} not found.`);
@@ -122,7 +143,7 @@ export async function processRenderJob(jobId: string, videoId: string): Promise<
     if (!video.audio_path) throw badRequest('The video has no voiceover audio.');
     if (!video.script?.trim()) throw badRequest('The video has no script.');
 
-    const result = await renderVideo({
+    const result = await render({
       videoId,
       audioPath: video.audio_path,
       script: video.script,

@@ -1,14 +1,22 @@
 import type { FastifyInstance } from 'fastify';
 import { getStore } from '../db/index.js';
-import { enqueueRender } from '../services/renderService.js';
+import { enqueueRender, type RenderFn } from '../services/renderService.js';
 import { notFound } from '../utils/errors.js';
 import { serializeVideo } from '../utils/urls.js';
 import { requireString } from '../utils/validate.js';
 
-export async function renderRoutes(app: FastifyInstance): Promise<void> {
+export interface RenderRouteOptions {
+  /** Test seam forwarded to the render job; see RenderFn. Production never sets it. */
+  render?: RenderFn;
+}
+
+export async function renderRoutes(
+  app: FastifyInstance,
+  options: RenderRouteOptions = {},
+): Promise<void> {
   app.post('/api/render', async (request) => {
     const videoId = requireString(request.body, 'videoId', { maxLength: 64, label: 'videoId' });
-    const result = await enqueueRender(videoId);
+    const result = await enqueueRender(videoId, { render: options.render });
     return { jobId: result.jobId, mode: result.mode, status: 'queued' };
   });
 

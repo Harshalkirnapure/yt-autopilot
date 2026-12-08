@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify';
-import { config } from '../config.js';
+import { auditActor } from '../auth.js';
 import { getStore } from '../db/index.js';
 import { logStep } from '../services/jobLog.js';
 import { badRequest, notFound } from '../utils/errors.js';
@@ -38,8 +38,12 @@ export async function videoRoutes(app: FastifyInstance): Promise<void> {
     const video = await store.getVideo(id);
     if (!video) throw notFound(`Video ${id} not found.`);
 
-    const [logs, jobs] = await Promise.all([store.listLogs(id, 30), store.listJobs(id, 3)]);
-    return { video: serializeVideo(video), logs, jobs };
+    const [logs, jobs, audit] = await Promise.all([
+      store.listLogs(id, 30),
+      store.listJobs(id, 3),
+      store.listAudit(id, 20),
+    ]);
+    return { video: serializeVideo(video), logs, jobs, audit };
   });
 
   app.patch('/api/videos/:id', async (request) => {
@@ -53,6 +57,8 @@ export async function videoRoutes(app: FastifyInstance): Promise<void> {
     const script = optionalString(body, 'script', { maxLength: 30_000 });
     const seoTitle = optionalString(body, 'seoTitle', { maxLength: 100 });
     const seoDescription = optionalString(body, 'seoDescription', { maxLength: 5000 });
+    // Soft delete: archiving keeps the row and its audit trail, so DELETE can stay refused.
+    const archived = optionalBoolean(body, 'archived');
     const rawTags = (body as { seoTags?: unknown } | null)?.seoTags;
     const seoTags = Array.isArray(rawTags)
       ? rawTags
@@ -68,6 +74,9 @@ export async function videoRoutes(app: FastifyInstance): Promise<void> {
       ...(seoTitle ? { seo_title: seoTitle } : {}),
       ...(seoDescription ? { seo_description: seoDescription } : {}),
       ...(seoTags !== undefined ? { seo_tags: seoTags } : {}),
+      ...(archived === undefined
+        ? {}
+        : { archived_at: archived ? new Date().toISOString() : null }),
     });
 
     return { video: serializeVideo(updated) };
@@ -85,12 +94,25 @@ export async function videoRoutes(app: FastifyInstance): Promise<void> {
       throw badRequest('Upload the video as private or unlisted before approving it.');
     }
 
-    const approver = request.session?.name ?? config.approverName;
+    // The credential behind this request decides the name; the body cannot.
+    const who = auditActor(request);
     const updated = await store.updateVideo(id, {
       approved_at: new Date().toISOString(),
-      approved_by: approver,
+      approved_by: who.actor,
     });
-    await logStep(id, 'approval', 'success', `Approved for publication by ${approver}.`);
+    // The row above is the current state and is cleared by any later content edit; this line is the
+    // evidence that survives that: the approver's credential, session and IP, the YouTube video and
+    // the pipeline run.
+    await store.recordAudit({
+      videoId: id,
+      action: 'approve',
+      actor: who.actor,
+      actorSession: who.actorSession,
+      actorIp: who.actorIp,
+      youtubeVideoId: video.youtube_video_id,
+      note: `Approved for publication by ${who.actor}.`,
+    });
+    await logStep(id, 'approval', 'success', `Approved for publication by ${who.actor}.`);
 
     return { video: serializeVideo(updated) };
   });

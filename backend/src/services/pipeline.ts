@@ -5,7 +5,7 @@ import { errorMessage, logger } from '../utils/logger.js';
 import { notifyAdmin } from './alerts.js';
 import { synthesizeSpeech } from './edgeTts.js';
 import { logStep } from './jobLog.js';
-import { enqueueRender } from './renderService.js';
+import { enqueueRender, type RenderFn } from './renderService.js';
 import { generateScript } from './scriptService.js';
 import { generateSeo } from './seoService.js';
 import { generateTopics } from './topicService.js';
@@ -20,6 +20,8 @@ export interface PipelineOptions {
   voice?: string;
   force?: boolean;
   trigger?: PipelineTrigger;
+  /** Test seam forwarded to the render job; see RenderFn. Production never sets it. */
+  render?: RenderFn;
 }
 
 export interface PipelineResult {
@@ -127,7 +129,7 @@ async function runPipeline(options: PipelineOptions): Promise<PipelineResult> {
     });
     await logStep(video.id, 'seo', 'success', `SEO metadata generated (${seo.title_options.length} title options).`);
 
-    const enqueued = await enqueueRender(video.id);
+    const enqueued = await enqueueRender(video.id, { render: options.render });
     await logStep(video.id, 'pipeline', 'success', `Render job ${enqueued.jobId} created (${enqueued.mode}).`);
 
     await notifyAdmin(

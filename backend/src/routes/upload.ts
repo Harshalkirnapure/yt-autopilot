@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { auditActor } from '../auth.js';
 import { config, paths } from '../config.js';
 import { getStore } from '../db/index.js';
 import { alertOnCaptionFailureStreak } from '../services/alerts.js';
@@ -30,6 +31,11 @@ export interface UploadRouteOptions {
    * stored-token client.
    */
   uploadDependencies?: UploadDependencies;
+  /**
+   * Test seam for POST /api/youtube/publish/:videoId, so the publish/revert audit line can be
+   * exercised without a connected channel. Production never sets it.
+   */
+  setPrivacy?: (youtubeVideoId: string, privacyStatus: 'public' | 'unlisted') => Promise<void>;
 }
 
 export async function uploadRoutes(
@@ -37,6 +43,7 @@ export async function uploadRoutes(
   options: UploadRouteOptions = {},
 ): Promise<void> {
   const uploadDependencies = options.uploadDependencies ?? {};
+  const setPrivacy = options.setPrivacy ?? setVideoPrivacy;
 
   app.get('/api/youtube/auth', async (request, reply) => {
     const url = await buildAuthUrl();
@@ -240,10 +247,27 @@ export async function uploadRoutes(
       );
     }
 
-    await setVideoPrivacy(video.youtube_video_id, privacyStatus);
+    // Resolved before the privacy change: an unattributable request must fail before it acts.
+    const who = auditActor(request);
+
+    await setPrivacy(video.youtube_video_id, privacyStatus);
     const updated = await store.updateVideo(videoId, {
       privacy_status: privacyStatus,
       status: privacyStatus === 'public' ? 'published' : 'uploaded',
+    });
+
+    // Public is a publication; anything less public is a revert (YouTube "made for kids" aside, the
+    // only way back off a public video is another privacy change). Both are appended, never edited.
+    const action = privacyStatus === 'public' ? 'publish' : 'revert';
+    await store.recordAudit({
+      videoId,
+      action,
+      actor: who.actor,
+      actorSession: who.actorSession,
+      actorIp: who.actorIp,
+      youtubeVideoId: video.youtube_video_id,
+      privacyStatus,
+      note: `Privacy set to ${privacyStatus}.`,
     });
 
     await logStep(videoId, 'publish', 'success', `Privacy set to ${privacyStatus}.`);

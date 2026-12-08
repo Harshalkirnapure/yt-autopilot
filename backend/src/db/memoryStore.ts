@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { notFound } from '../utils/errors.js';
 import { applyApprovalRule } from './approval.js';
 import type {
+  AuditEntry,
   CreateVideoInput,
   FinishPipelineRunPatch,
   JobPatch,
   JobRow,
   LogRow,
   PipelineRunRow,
+  RecordAuditInput,
   SaveTokensInput,
   StartPipelineRunInput,
   Store,
@@ -37,6 +39,7 @@ export class MemoryStore implements Store {
   private readonly usedTopics: Array<{ topic: string; usedAt: string }> = [];
   private readonly usedClips = new Set<string>();
   private readonly pipelineRuns: PipelineRunRow[] = [];
+  private readonly audit: AuditEntry[] = [];
   private pipelineLocked = false;
   private tokens: TokenRow | null = null;
 
@@ -66,6 +69,7 @@ export class MemoryStore implements Store {
       uploaded_at: null,
       approved_at: null,
       approved_by: null,
+      archived_at: null,
       created_at: timestamp,
       updated_at: timestamp,
     };
@@ -92,8 +96,10 @@ export class MemoryStore implements Store {
     return { ...updated };
   }
 
+  /** Newest first, archived drafts excluded: they are put away, not offered for new work. */
   async listVideos(limit = 20): Promise<VideoRow[]> {
     return [...this.videos.values()]
+      .filter((row) => row.archived_at === null)
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
       .slice(0, limit)
       .map((row) => ({ ...row }));
@@ -310,6 +316,41 @@ export class MemoryStore implements Store {
       )
       .sort((a, b) => Date.parse(a.uploaded_at!) - Date.parse(b.uploaded_at!))
       .slice(0, limit)
+      .map((row) => ({ ...row }));
+  }
+
+  async recordAudit(input: RecordAuditInput): Promise<AuditEntry> {
+    if (!this.videos.has(input.videoId)) throw notFound(`Video ${input.videoId} not found.`);
+
+    const runId =
+      input.pipelineRunId ||
+      [...this.pipelineRuns]
+        .filter((row) => row.video_id === input.videoId)
+        .sort((a, b) => Date.parse(b.started_at) - Date.parse(a.started_at))[0]?.id ||
+      null;
+
+    const entry: AuditEntry = {
+      id: randomUUID(),
+      video_id: input.videoId,
+      action: input.action,
+      actor: input.actor,
+      actor_session: input.actorSession,
+      actor_ip: input.actorIp,
+      youtube_video_id: input.youtubeVideoId ?? null,
+      pipeline_run_id: runId,
+      privacy_status: input.privacyStatus ?? null,
+      note: input.note ?? null,
+      created_at: now(),
+    };
+    this.audit.push(entry);
+    return { ...entry };
+  }
+
+  async listAudit(videoId: string, limit = 20): Promise<AuditEntry[]> {
+    return this.audit
+      .filter((row) => row.video_id === videoId)
+      .slice(-limit)
+      .reverse()
       .map((row) => ({ ...row }));
   }
 

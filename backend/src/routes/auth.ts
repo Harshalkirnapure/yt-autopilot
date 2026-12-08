@@ -1,19 +1,22 @@
 import type { FastifyInstance } from 'fastify';
-import { clearSessionCookie, setSessionCookie, verifyToken } from '../auth.js';
-import { config } from '../config.js';
+import { clearSessionCookie, resolveCredential, setSessionCookie } from '../auth.js';
 import { unauthorized } from '../utils/errors.js';
-import { optionalString, requireString } from '../utils/validate.js';
+import { requireString } from '../utils/validate.js';
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
-  /** Sign in with the API token; the response sets the signed session cookie. */
+  /**
+   * Sign in with an API token; the response sets the signed session cookie. The name comes from the
+   * credential (APPROVER_NAME or one of APPROVER_TOKENS), never from the body: a typed name would
+   * make the audit trail's "who approved" unverified.
+   */
   app.post('/api/login', async (request, reply) => {
     const body = request.body;
     const token = requireString(body, 'token', { maxLength: 200, label: 'token' });
-    if (!verifyToken(token)) throw unauthorized('That API token is not valid.');
+    const credential = resolveCredential(token);
+    if (!credential) throw unauthorized('That API token is not valid.');
 
-    const name = optionalString(body, 'name', { maxLength: 80 }) ?? config.approverName;
-    setSessionCookie(reply, name);
-    return { authenticated: true, approver: name };
+    setSessionCookie(reply, credential.name);
+    return { authenticated: true, approver: credential.name };
   });
 
   app.post('/api/logout', async (_request, reply) => {

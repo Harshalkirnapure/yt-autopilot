@@ -33,6 +33,7 @@ export function StudioProvider({ children }) {
   const [video, setVideo] = useState(null);
   const [videoId, setVideoId] = useState(() => localStorage.getItem(STORAGE.video));
   const [logs, setLogs] = useState([]);
+  const [audit, setAudit] = useState([]);
   const [recent, setRecent] = useState([]);
 
   const [topics, setTopics] = useState([]);
@@ -234,6 +235,8 @@ export function StudioProvider({ children }) {
         const data = await api(`/api/videos/${id}`);
         applyVideo(data.video);
         setLogs(data.logs || []);
+        // Append-only approval trail: the current approved_at can be cleared by an edit, this cannot.
+        setAudit(data.audit || []);
 
         // A render that was still running when the page reloaded resumes its polling from the newest
         // job of this draft, so no job id has to be remembered separately.
@@ -273,6 +276,7 @@ export function StudioProvider({ children }) {
       setUploadResult(null);
       setThumbSavedUrl('');
       setAudio(null);
+      setAudit([]);
       await refreshVideo();
       await loadRecent().catch(() => undefined);
     },
@@ -594,11 +598,8 @@ export function StudioProvider({ children }) {
   }, [toast]);
 
   const signIn = useCallback(
-    async ({ token, name }) => {
-      const result = await api('/api/login', {
-        method: 'POST',
-        body: { token, ...(name ? { name } : {}) },
-      });
+    async ({ token }) => {
+      const result = await api('/api/login', { method: 'POST', body: { token } });
       setAuthRequired(false);
       await loadWorkspace();
       toast(`Signed in as ${result.approver}.`, 'success');
@@ -784,6 +785,7 @@ export function StudioProvider({ children }) {
     video,
     videoId,
     logs,
+    audit,
     recent,
     topics,
     topicSource,

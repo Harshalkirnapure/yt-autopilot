@@ -39,7 +39,7 @@ From a local run against Postgres with two seeded drafts.
 
 ## 1. Prerequisites
 
-- **Node.js 20.11+** (built and tested with Node 24)
+- **Node.js 22.12+** (built and tested with Node 24; the backend itself runs on 20.11+, but the frontend's Vitest suite needs 22.12)
 - **Docker** (optional, for Postgres + Redis) or a hosted Postgres such as Supabase
 - **FFmpeg** — optional: the `ffmpeg-static` / `ffprobe-static` npm packages provide binaries. To use a system FFmpeg (recommended for burned captions), set `FFMPEG_PATH` and `FFPROBE_PATH`.
 - Accounts/keys: Google AI Studio (Gemini), Pexels, Google Cloud (YouTube Data API v3)
@@ -68,6 +68,10 @@ npm run dev                   # http://localhost:5173
 Open <http://localhost:5173> while developing: Vite serves the React studio and proxies `/api/*` and
 `/uploads/*` to the backend on `:3000`, so the session cookie stays same-origin. The backend still
 owner-serves the API and the uploaded media.
+
+> `cd backend && npm run dev:stack` does steps 1–2 in one command: `docker compose up -d --wait`,
+the schema migration, then the API with `RUN_WORKER=false` plus a **BullMQ worker** process — so
+every draft and approval is real Postgres and renders queue through Redis instead of running inline.
 
 Production build (one process, one port):
 
@@ -301,14 +305,34 @@ The API can approve and publish videos, so it is never open:
   signed, `HttpOnly`, `SameSite=Strict` cookie (12 h) — the token itself is never sent to the
   browser or stored in `localStorage`.
 - **Scripts:** send `Authorization: Bearer <API_TOKEN>`.
+- **Several approvers:** give each person their own token with
+  `APPROVER_TOKENS="priya=<token>,raj=<token>"` (16+ characters each). The approver's name is a
+  property of the token, not something typed at sign-in, so the audit trail names the credential
+  holder. `API_TOKEN` stays the operator's shared credential and is recorded as `APPROVER_NAME`.
 
 ```bash
 curl -s localhost:3000/api/videos -H "Authorization: Bearer $API_TOKEN"
 ```
 
 Who approved what: `POST /api/videos/:id/approve` stores the approver's name in
-`videos.approved_by` (from the name on the sign-in form, else `APPROVER_NAME`, else the OS user)
-and writes it to the activity log. The UI shows `Approved … by <name>`.
+`videos.approved_by` and writes it to the activity log. The name comes from the credential that
+authenticated the request — `APPROVER_NAME` for `API_TOKEN`, or the matching `APPROVER_TOKENS`
+entry — and can no longer be chosen at sign-in. The UI shows `Approved … by <name>`.
+
+That column alone is not evidence: any later content edit clears it. So every approval, publication
+and revert is also appended to `approval_audit` — who acted, the credential behind it
+(`actor_session`: `cookie:<uuid>` for a browser session or `token:<name>` for a bearer token), the
+client IP (`actor_ip`), when, the video, the copied YouTube video id, the pipeline run that produced
+it, and the privacy that was set. A trigger rejects `UPDATE` and `DELETE` on that table, so history
+cannot be rewritten; `GET /api/videos/:id` returns the newest 20 lines as `audit` and the Upload
+card lists them under **Approval audit trail**.
+
+The trail also cannot be deleted from the other side: the table's foreign key to `videos` is
+`ON DELETE RESTRICT`, so deleting a video that has any audit line is refused by the database. Videos
+are retired with a soft delete instead — `PATCH /api/videos/:id` with `{"archived": true}` sets
+`videos.archived_at`, which drops the draft from `GET /api/videos` while keeping the row, its media
+and its audit trail reachable by id (`{"archived": false}` brings it back). `db.test.ts` asserts both
+halves: the refused `DELETE` and the archive that preserves the trail.
 
 ---
 
@@ -317,14 +341,14 @@ and writes it to the activity log. The UI shows `Approved … by <name>`.
 | Method | Endpoint | Description |
 | --- | --- | --- |
 | `GET` | `/api/health` | Public. Store mode, queue mode, FFmpeg availability, scheduler, quota, newest pipeline run (trigger, status, start/finish, reason — no ids or topic), feature flags |
-| `POST` | `/api/login` | Public. `{ token, name? }` → signed session cookie |
+| `POST` | `/api/login` | Public. `{ token }` → signed session cookie (the approver name comes from the credential) |
 | `POST` | `/api/logout` | Public. Clears the session cookie |
 | `GET` | `/api/session` | Public. `{ authenticated, approver }` |
 | `POST` | `/api/topics` | `{ niche, audience, language }` → 6 deduplicated topics |
 | `POST` | `/api/videos` | Create a draft `{ topic, niche?, audience?, language? }` |
-| `GET` | `/api/videos` | Recent drafts (`?limit=`) |
-| `GET` | `/api/videos/:id` | Draft + logs + recent render jobs |
-| `PATCH` | `/api/videos/:id` | Save `script`, `topic`, `seoTitle`, `seoDescription`, `seoTags` |
+| `GET` | `/api/videos` | Recent drafts (`?limit=`); archived drafts are omitted |
+| `GET` | `/api/videos/:id` | Draft + logs + recent render jobs + approval audit trail |
+| `PATCH` | `/api/videos/:id` | Save `script`, `topic`, `seoTitle`, `seoDescription`, `seoTags`; archive/unarchive with `archived: true\|false` |
 | `POST` | `/api/videos/:id/approve` | Record human approval `{ approved: true }` (upload required) |
 | `POST` | `/api/script` | `{ topic, niche, audience, language, length, videoId? }` → script |
 | `POST` | `/api/tts` | `{ script, voice?, videoId? }` → MP3 path + duration |
@@ -367,6 +391,8 @@ otherwise be silent while YouTube serves auto-captions instead of the script.
 Approval is enforced in the store layer (`backend/src/db/approval.ts`): any write to the script,
 audio, render, caption, thumbnail, SEO metadata, topic or YouTube id clears `approved_at` and
 `approved_by` in the same update, so an approved video must be approved again after it changes.
+Clearing the current value does not remove the history: the approval itself stays in
+`approval_audit` (append-only, see §5b).
 
 Errors are JSON: `{ "error": "message" }` with a matching HTTP status.
 
@@ -484,6 +510,7 @@ Coverage:
 - `test/captionAlert.test.ts` — the caption failure streak (newest-first, ended by a success, legacy NULL rows skipped) and the alert threshold/multiples.
 - `test/tokenCipher.test.ts` — AES-256-GCM round-trip, fresh IVs, tamper/wrong-key rejection, plaintext legacy values, key parsing (hex/base64) and the production key guard.
 - `test/publish.test.ts` — HTTP-level gates: confirm flag, upload required, human approval required, `YT_AUDIT_PASSED` required, approval requires an upload, upload requires confirmation.
+- `test/endToEnd.test.ts` — two keyless flows, with Gemini, TTS, Pexels/FFmpeg and YouTube stubbed. The manual one goes through every stage in order (topics → script → TTS → SEO → render → private upload → approval → audit-gated publish) and asserts the inserted video is `private`, disclosed and not made for kids, that publishing is refused before approval and again while `YT_AUDIT_PASSED=false`, and that the audit trail holds exactly the approval and the publication. The scheduled one runs `runDaily` and asserts it stops at a rendered draft: no YouTube call, nothing approved, an empty audit trail, and a completed run linked to the draft.
 
 ### PostgreSQL integration suite
 
@@ -501,9 +528,10 @@ a database whose name does not end in `_test`.
 
 It covers what the memory store cannot: the non-UUID guard (`invalid input syntax for type uuid` →
 404), the `used_topics_topic_key` unique index on `lower(topic)` that `ON CONFLICT (lower(topic))`
-depends on, `NOT NULL`/`CHECK` constraints, `ON DELETE CASCADE`/`SET NULL`, the `updated_at`
-triggers, `TEXT[]` and `timestamptz` round-tripping, the approval rule in real SQL, and the approve
-route writing `approved_by` through PgStore.
+depends on, `NOT NULL`/`CHECK` constraints, `ON DELETE CASCADE`/`SET NULL` for logs and jobs, the `RESTRICT`
+that keeps an audited video from being deleted, the `updated_at` triggers, `TEXT[]` and `timestamptz`
+round-tripping, the approval rule in real SQL, and the approve route writing `approved_by` through
+PgStore.
 
 Use a different throwaway name with `PG_TEST_DATABASE=yt_autopilot_test2 npm run test:db`.
 

@@ -1,6 +1,7 @@
 import test, { after, before } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
+import { config, type ApproverCredential } from '../src/config.js';
 import { closeStore, getStore, initStore } from '../src/db/index.js';
 import { buildServer } from '../src/server.js';
 
@@ -81,7 +82,7 @@ test('a bearer token authenticates scripts and a wrong token does not', async ()
   assert.equal(wrong.statusCode, 401);
 });
 
-test('login rejects a bad token and accepts the real one', async () => {
+test('login accepts the real token and ignores any name sent with it', async () => {
   const rejected = await app.inject({
     method: 'POST',
     url: '/api/login',
@@ -89,13 +90,15 @@ test('login rejects a bad token and accepts the real one', async () => {
   });
   assert.equal(rejected.statusCode, 401);
 
+  // The name is a property of the credential (APPROVER_NAME for API_TOKEN), so a form cannot
+  // claim to be someone else by typing their name.
   const accepted = await app.inject({
     method: 'POST',
     url: '/api/login',
-    payload: { token: 'test-token', name: 'Priya Reviewer' },
+    payload: { token: 'test-token', name: 'Mallory' },
   });
   assert.equal(accepted.statusCode, 200);
-  assert.equal(accepted.json().approver, 'Priya Reviewer');
+  assert.equal(accepted.json().approver, config.approverName);
 
   const cookie = sessionCookie(accepted);
   const videos = await app.inject({ method: 'GET', url: '/api/videos', headers: { cookie } });
@@ -106,7 +109,7 @@ test('a tampered session cookie is rejected', async () => {
   const login = await app.inject({
     method: 'POST',
     url: '/api/login',
-    payload: { token: 'test-token', name: 'Priya Reviewer' },
+    payload: { token: 'test-token' },
   });
   const cookie = sessionCookie(login);
   const [name, value] = cookie.split('=');
@@ -134,7 +137,7 @@ test('approval records who approved the video', async () => {
   const login = await app.inject({
     method: 'POST',
     url: '/api/login',
-    payload: { token: 'test-token', name: 'Priya Reviewer' },
+    payload: { token: 'test-token' },
   });
   const cookie = sessionCookie(login);
 
@@ -146,11 +149,43 @@ test('approval records who approved the video', async () => {
   });
 
   assert.equal(response.statusCode, 200);
-  assert.equal(response.json().video.approved_by, 'Priya Reviewer');
+  assert.equal(response.json().video.approved_by, config.approverName);
   assert.ok(response.json().video.approved_at);
 
   const stored = await getStore().getVideo(video.id);
-  assert.equal(stored?.approved_by, 'Priya Reviewer', 'the approver is persisted, not just echoed');
+  assert.equal(stored?.approved_by, config.approverName, 'the approver is persisted, not just echoed');
+
+  // The trail carries the credential behind the name, so the row can be attributed later.
+  const trail = await getStore().listAudit(video.id);
+  assert.equal(trail[0]?.actor, config.approverName);
+  assert.match(trail[0]?.actor_session ?? '', /^cookie:/, 'the approving browser session is recorded');
+  assert.equal(trail[0]?.actor_ip, '127.0.0.1');
+});
+
+test('a per-approver token is recorded under that approver, not the shared name', async () => {
+  const token = 'priya-token-0123456789';
+  const mutable = config as unknown as { approverTokens: ApproverCredential[] };
+  const previous = mutable.approverTokens;
+  mutable.approverTokens = [{ name: 'Priya Reviewer', token }];
+
+  try {
+    const video = await makeUploadedVideo();
+    const response = await app.inject({
+      method: 'POST',
+      url: `/api/videos/${video.id}/approve`,
+      headers: { authorization: `Bearer ${token}` },
+      payload: { approved: true },
+    });
+
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.json().video.approved_by, 'Priya Reviewer');
+
+    const trail = await getStore().listAudit(video.id);
+    assert.equal(trail[0]?.actor, 'Priya Reviewer');
+    assert.equal(trail[0]?.actor_session, 'token:Priya Reviewer', 'the named credential is recorded');
+  } finally {
+    mutable.approverTokens = previous;
+  }
 });
 
 test('editing approved content clears the approver along with the approval', async () => {

@@ -4,7 +4,6 @@ import { useStudio } from '../studio/StudioContext.jsx';
 export function SignInGate() {
   const { authRequired, signIn } = useStudio();
   const [token, setToken] = useState('');
-  const [name, setName] = useState('');
   const [error, setError] = useState('');
   const tokenRef = useRef(null);
 
@@ -26,7 +25,7 @@ export function SignInGate() {
 
     setError('Checking the token…');
     try {
-      await signIn({ token: trimmed, name: name.trim() });
+      await signIn({ token: trimmed });
       setToken('');
     } catch (failure) {
       setError(failure.message);
@@ -39,7 +38,9 @@ export function SignInGate() {
         <h2>Sign in to YT AutoPilot</h2>
         <p className="hint">
           Every API call needs the token. Find it in <code>backend/.api-token</code>, or set
-          <code>API_TOKEN</code> in <code>backend/.env</code> and restart the server.
+          <code>API_TOKEN</code> in <code>backend/.env</code> and restart the server. Your name in
+          the approval trail comes from the token (see <code>APPROVER_TOKENS</code>), not from this
+          form.
         </p>
         <label className="field">
           <span>API token</span>
@@ -50,16 +51,6 @@ export function SignInGate() {
             required
             value={token}
             onChange={(event) => setToken(event.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span>Your name (recorded when you approve)</span>
-          <input
-            type="text"
-            autoComplete="name"
-            maxLength={80}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
           />
         </label>
         <p className="meta" id="auth-error" role="alert">

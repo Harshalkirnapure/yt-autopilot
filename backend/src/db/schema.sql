@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS videos (
   uploaded_at TIMESTAMPTZ,
   approved_at TIMESTAMPTZ,
   approved_by TEXT,
+  -- Soft delete: the row (and its audit trail) stays, but the draft is out of the way. Deleting a
+  -- video that has audit lines is refused by that table's RESTRICT foreign key.
+  archived_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -40,6 +43,7 @@ CREATE TABLE IF NOT EXISTS videos (
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS approved_by TEXT;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS captions_uploaded BOOLEAN;
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS caption_error TEXT;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS videos_created_at_idx ON videos (created_at DESC);
 CREATE INDEX IF NOT EXISTS videos_youtube_id_idx ON videos (youtube_video_id);
@@ -129,6 +133,60 @@ CREATE TABLE IF NOT EXISTS pipeline_runs (
 );
 
 CREATE INDEX IF NOT EXISTS pipeline_runs_started_at_idx ON pipeline_runs (started_at DESC);
+
+-- ---------------------------------------------------------------------------
+-- Approval audit trail (append-only)
+-- ---------------------------------------------------------------------------
+-- One row per human approval and per publish/revert, written in addition to the
+-- two columns on `videos`: an approval that can be cleared by an edit leaves no
+-- evidence of who approved what, and an auditor needs the history, not the
+-- current value. Rows are never updated or deleted (see the trigger below).
+CREATE TABLE IF NOT EXISTS approval_audit (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  video_id UUID NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('approve', 'publish', 'revert')),
+  -- The approver/publisher's display name. It is derived from the credential that authenticated
+  -- the request (APPROVER_NAME for API_TOKEN, or an APPROVER_TOKENS entry), never from a form.
+  actor TEXT NOT NULL,
+  -- Provenance of that name: `cookie:<uuid>` for a browser session, `token:<name>` for a bearer
+  -- credential, plus the client IP. Together they tie the name to a credential and a network origin.
+  actor_session TEXT,
+  actor_ip TEXT,
+  -- The YouTube video this decision was about, copied at the time so the trail
+  -- still names it after a deliberate re-upload replaces `videos.youtube_video_id`.
+  youtube_video_id TEXT,
+  -- The pipeline run that produced the video, when one exists.
+  pipeline_run_id UUID REFERENCES pipeline_runs(id) ON DELETE SET NULL,
+  privacy_status TEXT,
+  note TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- RESTRICT, not CASCADE: deleting the video would erase the evidence along with the thing it
+  -- describes. A video with history is archived instead (`videos.archived_at`).
+  CONSTRAINT approval_audit_video_id_fkey FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE RESTRICT
+);
+
+-- Added after the first release; keeps existing databases in step.
+ALTER TABLE approval_audit ADD COLUMN IF NOT EXISTS actor_session TEXT;
+ALTER TABLE approval_audit ADD COLUMN IF NOT EXISTS actor_ip TEXT;
+
+-- Databases created before the constraint was RESTRICT still cascade; rebuild it so a DELETE of an
+-- audited video is refused instead of quietly removing its trail. Drop-then-add keeps this idempotent.
+ALTER TABLE approval_audit DROP CONSTRAINT IF EXISTS approval_audit_video_id_fkey;
+ALTER TABLE approval_audit ADD CONSTRAINT approval_audit_video_id_fkey
+  FOREIGN KEY (video_id) REFERENCES videos(id) ON DELETE RESTRICT;
+
+CREATE INDEX IF NOT EXISTS approval_audit_video_idx ON approval_audit (video_id, created_at DESC);
+
+CREATE OR REPLACE FUNCTION deny_audit_mutation() RETURNS trigger AS $fn$
+BEGIN
+  RAISE EXCEPTION 'approval_audit is append-only: % is not allowed', TG_OP;
+END;
+$fn$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS approval_audit_append_only ON approval_audit;
+CREATE TRIGGER approval_audit_append_only
+  BEFORE UPDATE OR DELETE ON approval_audit
+  FOR EACH ROW EXECUTE FUNCTION deny_audit_mutation();
 
 -- ---------------------------------------------------------------------------
 -- updated_at maintenance
