@@ -1,0 +1,48 @@
+services:
+  - type: web
+    name: yt-autopilot-backend
+    runtime: node
+    rootDir: backend
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 10000
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGO_DB_NAME
+        value: yt_autopilot
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_SSL
+        value: "false"
+      - key: TOKEN_ENCRYPTION_KEY
+        sync: false
+      - key: API_TOKEN
+        sync: false
+      - key: APPROVER_NAME
+        sync: false
+      - key: APPROVER_TOKENS
+        sync: false
+      - key: REDIS_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: PEXELS_API_KEY
+        sync: false
+      - key: YT_CLIENT_ID
+        sync: false
+      - key: YT_CLIENT_SECRET
+        sync: false
+      - key: YT_REDIRECT_URI
+        sync: false
+      - key: YT_AUDIT_PASSED
+        value: "false"
+      - key: PUBLIC_BASE_URL
+        sync: false

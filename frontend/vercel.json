@@ -1,0 +1,10 @@
+{
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "installCommand": "npm install",
+  "framework": "vite",
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "https://yt-autopilot-backend.onrender.com/api/:path*" },
+    { "source": "/uploads/:path*", "destination": "https://yt-autopilot-backend.onrender.com/uploads/:path*" }
+  ]
+}
