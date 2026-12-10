@@ -1,5 +1,8 @@
+import { createWriteStream } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { config, paths } from '../config.js';
 import { AppError, unavailable, upstreamError } from '../utils/errors.js';
 import { withRetry } from '../utils/retry.js';
@@ -157,25 +160,27 @@ export async function downloadClip(video: PexelsVideo): Promise<string> {
   if (cached && cached.size >= MIN_CLIP_BYTES) return target;
   if (cached) await fsp.rm(target, { force: true });
 
-  const buffer = await withRetry(
+  const tempTarget = `${target}.part`;
+
+  // Streamed to disk on purpose: buffering a whole 1080p clip in memory kills a small host.
+  await withRetry(
     async () => {
       const response = await fetch(file.link);
-      if (!response.ok) {
+      if (!response.ok || !response.body) {
         throw new AppError(502, `Pexels clip download failed (${response.status}).`, {
           retryable: response.status >= 500 || response.status === 429,
         });
       }
-      const data = Buffer.from(await response.arrayBuffer());
-      if (data.byteLength < MIN_CLIP_BYTES) {
+      await fsp.rm(tempTarget, { force: true });
+      await pipeline(Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]), createWriteStream(tempTarget));
+      const written = await fsp.stat(tempTarget).catch(() => null);
+      if (!written || written.size < MIN_CLIP_BYTES) {
         throw new AppError(502, 'Pexels returned an incomplete clip.', { retryable: true });
       }
-      return data;
     },
     { attempts: 3, baseDelayMs: 1000, label: `Pexels download ${video.id}` },
   );
 
-  const tempTarget = `${target}.part`;
-  await fsp.writeFile(tempTarget, buffer);
   await fsp.rename(tempTarget, target);
   return target;
 }
