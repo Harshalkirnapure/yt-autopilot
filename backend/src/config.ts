@@ -233,7 +233,7 @@ export const config = {
   ffprobePath: envString('FFPROBE_PATH'),
   renderTimeoutMs: envNumber('RENDER_TIMEOUT_MS', 30 * 60 * 1000),
   /** x264 thread cap: a small host (Render free has 512 MB) is killed by the default thread count. */
-  ffmpegThreads: Math.max(1, envNumber('FFMPEG_THREADS', 2)),
+  ffmpegThreads: Math.max(1, envNumber('FFMPEG_THREADS', 1)),
   maxUploadsPerDayHardLimit: 6,
 } as const;
 

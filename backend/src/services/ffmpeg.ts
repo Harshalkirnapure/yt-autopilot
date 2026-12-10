@@ -487,6 +487,29 @@ async function acquireAiClip(section: ScriptSection, niche: string): Promise<Acq
   return { clipId: `photo-${photo.id}`, filePath: good.filePath };
 }
 
+/**
+ * x264 options for a small host. The defaults buffer ~40 lookahead and 3 reference frames at
+ * 1080p (~120 MB on their own), which is what killed the process on a 512 MB instance.
+ */
+function encoderOptions(crf: string): string[] {
+  return [
+    '-c:v',
+    'libx264',
+    '-preset',
+    'veryfast',
+    '-crf',
+    crf,
+    '-threads',
+    String(config.ffmpegThreads),
+    '-filter_threads',
+    '1',
+    '-x264-params',
+    'rc-lookahead=5:ref=1:bframes=2',
+    '-pix_fmt',
+    'yuv420p',
+  ];
+}
+
 async function buildSegment(clipPath: string, outPath: string, duration: number): Promise<void> {
   const seconds = Math.max(1.5, duration);
   await runCommand(
@@ -497,16 +520,7 @@ async function buildSegment(clipPath: string, outPath: string, duration: number)
         '-t',
         seconds.toFixed(3),
         '-an',
-        '-c:v',
-        'libx264',
-        '-preset',
-        'veryfast',
-        '-crf',
-        '20',
-        '-threads',
-        String(config.ffmpegThreads),
-        '-pix_fmt',
-        'yuv420p',
+        ...encoderOptions('20'),
         '-y',
       ])
       .output(outPath),
@@ -523,16 +537,7 @@ function buildMuxCommand(basePath: string, audioPath: string, outPath: string, c
       '0:v:0',
       '-map',
       '1:a:0',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '21',
-      '-threads',
-      String(config.ffmpegThreads),
-      '-pix_fmt',
-      'yuv420p',
+      ...encoderOptions('21'),
       '-r',
       '30',
       '-c:a',
