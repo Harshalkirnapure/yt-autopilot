@@ -168,7 +168,8 @@ export const config = {
 
   // AI
   geminiApiKey: envString('GEMINI_API_KEY'),
-  geminiModel: envString('GEMINI_MODEL', 'gemini-2.5-flash'),
+  // 2.5 Flash is retired for new API keys (404), so the default is the current Flash model.
+  geminiModel: envString('GEMINI_MODEL', 'gemini-3.5-flash'),
   geminiBaseUrl: envString('GEMINI_BASE_URL', 'https://generativelanguage.googleapis.com'),
 
   // Text to speech
@@ -177,9 +178,19 @@ export const config = {
   googleTtsVoice: envString('GOOGLE_TTS_VOICE'),
   defaultVoice: envString('TTS_VOICE', 'en-IN-NeerjaNeural'),
   ttsRate: envString('TTS_RATE', '+0%'),
+  // Gemini TTS fallback (same GEMINI_API_KEY); returns PCM that FFmpeg converts to MP3.
+  geminiTtsModel: envString('GEMINI_TTS_MODEL', 'gemini-2.5-flash-preview-tts'),
+  geminiTtsVoice: envString('GEMINI_TTS_VOICE', 'Kore'),
 
   // Visuals
   pexelsApiKey: envString('PEXELS_API_KEY'),
+  // Image-to-video generation (Muapi.ai, ported from Open-Higgsfield-AI)
+  muapiApiKey: envString('MUAPI_API_KEY'),
+  muapiBaseUrl: envString('MUAPI_BASE_URL', 'https://api.muapi.ai'),
+  muapiI2vModel: envString('MUAPI_I2V_MODEL', 'veo3.1-fast-image-to-video'),
+  muapiTimeoutMs: envNumber('MUAPI_TIMEOUT_MS', 15 * 60 * 1000),
+  // Which visual source the render uses: "pexels" (stock clips) or "muapi" (AI image-to-video).
+  clipSource: envString('CLIP_SOURCE', 'pexels').toLowerCase(),
 
   // YouTube
   ytClientId: envString('YT_CLIENT_ID'),
@@ -303,6 +314,7 @@ export interface ConfigStatus {
   redis: string;
   gemini: boolean;
   pexels: boolean;
+  muapi: boolean;
   youtube: boolean;
   tts: string;
   alerts: boolean;
@@ -314,8 +326,9 @@ export function configStatus(): ConfigStatus {
     redis: config.redisUrl ? 'configured' : 'inline',
     gemini: Boolean(config.geminiApiKey),
     pexels: Boolean(config.pexelsApiKey),
+    muapi: Boolean(config.muapiApiKey),
     youtube: Boolean(config.ytClientId && config.ytClientSecret),
-    tts: config.ttsProvider === 'google' ? 'google' : 'edge',
+    tts: config.ttsProvider === 'google' ? 'google' : config.ttsProvider === 'gemini' ? 'gemini' : 'edge',
     alerts: Boolean(config.telegramBotToken && config.telegramChatId),
   };
 }

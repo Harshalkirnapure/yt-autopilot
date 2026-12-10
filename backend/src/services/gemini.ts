@@ -117,8 +117,9 @@ export async function generateText(prompt: string, options: GenerateOptions = {}
       try {
         return await requestGemini(prompt, options, true);
       } catch (error) {
-        // Older API revisions reject thinkingConfig; retry the same prompt without it.
-        if (error instanceof AppError && /thinking/i.test(error.message)) {
+        // Older API revisions reject thinkingConfig, and newer models answer a plain
+        // "invalid argument"; retry the same prompt without it.
+        if (error instanceof AppError && /thinking|invalid argument/i.test(error.message)) {
           logger.warn('Gemini rejected thinkingConfig; retrying without it.');
           return await requestGemini(prompt, options, false);
         }

@@ -18,10 +18,12 @@ const env = {
 
 for (const key of [
   'DATABASE_URL',
+  'MONGODB_URI',
   'REDIS_URL',
   'GEMINI_API_KEY',
   'GOOGLE_TTS_KEY',
   'PEXELS_API_KEY',
+  'MUAPI_API_KEY',
   'YT_CLIENT_ID',
   'YT_CLIENT_SECRET',
   'TOKEN_ENCRYPTION_KEY',
@@ -52,6 +54,7 @@ const files = [
   'test/publish.test.ts',
   'test/disclosure.test.ts',
   'test/endToEnd.test.ts',
+  'test/muapi.test.ts',
 ].map((file) => path.join(root, file));
 
 // One file at a time: they share the uploads directory, and the startup-cleanup and render tests

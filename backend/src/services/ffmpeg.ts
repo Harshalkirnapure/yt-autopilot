@@ -9,7 +9,8 @@ import { getStore } from '../db/index.js';
 import { AppError, badRequest, upstreamError, unavailable } from '../utils/errors.js';
 import { errorMessage, logger } from '../utils/logger.js';
 import { logStep } from './jobLog.js';
-import { downloadClip, searchPexelsVideos, type PexelsVideo } from './pexels.js';
+import { generateVideoFromImage } from './muapi.js';
+import { downloadClip, searchPexelsPhoto, searchPexelsVideos, type PexelsVideo } from './pexels.js';
 
 const require = createRequire(import.meta.url);
 type FfmpegCommand = ReturnType<typeof ffmpeg>;
@@ -407,7 +408,8 @@ export interface RenderResult {
 }
 
 interface AcquiredClip {
-  video: PexelsVideo;
+  /** Stable id for the dedupe ledger and the render summary. */
+  clipId: string;
   filePath: string;
 }
 
@@ -439,7 +441,7 @@ async function acquireClip(
       const clipId = String(video.id);
       if (usedThisRender.has(clipId) || (await store.isClipUsed(clipId))) continue;
       const filePath = await clipSource.download(video);
-      return { video, filePath };
+      return { clipId, filePath };
     }
   }
 
@@ -450,10 +452,39 @@ async function acquireClip(
     const message = `Every Pexels result for "${queries[0] ?? niche}" is already in the dedupe ledger; reused clip ${fallback.id}.`;
     logger.warn(message);
     await logStep(videoId, 'render', 'warning', message);
-    return { video: fallback, filePath: await clipSource.download(fallback) };
+    return { clipId: String(fallback.id), filePath: await clipSource.download(fallback) };
   }
 
   throw upstreamError(`No royalty-free Pexels clips found for "${queries[0] ?? niche}".`);
+}
+
+/**
+ * AI alternative to a stock clip (`CLIP_SOURCE=muapi`): pick a Pexels still for the section, then
+ * animate it with Muapi. One generation per section — slower and paid, so it is opt-in.
+ */
+async function acquireAiClip(section: ScriptSection, niche: string): Promise<AcquiredClip> {
+  const queries = [
+    ...new Set(
+      [...section.keywords.map((keyword) => keyword.trim()), niche.trim()].filter((query) => query.length > 1),
+    ),
+  ];
+
+  let photo: Awaited<ReturnType<typeof searchPexelsPhoto>> = null;
+  for (const query of queries) {
+    photo = await searchPexelsPhoto(query);
+    if (photo) break;
+  }
+  if (!photo) {
+    throw upstreamError(`No Pexels photo found for "${queries[0] ?? niche}" to animate with Muapi.`);
+  }
+
+  const good = await generateVideoFromImage({
+    imageUrl: photo.url,
+    prompt: section.text.replace(/\s+/g, ' ').trim().slice(0, 900),
+    aspectRatio: '16:9',
+  });
+  logger.info(`AI clip for section "${section.keywords.join(' ')}" ready (${good.requestId}).`);
+  return { clipId: `photo-${photo.id}`, filePath: good.filePath };
 }
 
 async function buildSegment(clipPath: string, outPath: string, duration: number): Promise<void> {
@@ -525,8 +556,15 @@ export async function renderVideo(request: RenderRequest): Promise<RenderResult>
   };
 
   const clipSource = request.clipSource ?? pexelsClipSource;
+  // A test seam always means the Pexels path; production follows CLIP_SOURCE.
+  const provider: 'pexels' | 'muapi' =
+    request.clipSource === undefined && config.clipSource === 'muapi' ? 'muapi' : 'pexels';
+
   if (!request.clipSource && !config.pexelsApiKey) {
     throw unavailable('PEXELS_API_KEY is not configured — royalty-free clips cannot be fetched.');
+  }
+  if (provider === 'muapi' && !config.muapiApiKey) {
+    throw unavailable('CLIP_SOURCE=muapi needs MUAPI_API_KEY in backend/.env.');
   }
   if (!fs.existsSync(audioPath)) {
     throw badRequest('The voiceover MP3 is missing. Generate the audio before rendering.');
@@ -544,6 +582,18 @@ export async function renderVideo(request: RenderRequest): Promise<RenderResult>
   const sections = buildSections(script, audioDuration, niche);
   if (sections.length === 0) throw badRequest('The script has no speakable sections to render.');
 
+  if (provider === 'muapi') {
+    logger.warn(
+      `CLIP_SOURCE=muapi: ${sections.length} AI clips will be generated. This takes minutes per clip and costs Muapi credits.`,
+    );
+    await logStep(
+      videoId,
+      'render',
+      'info',
+      `Visual source: Muapi AI image-to-video (${sections.length} clips, model ${config.muapiI2vModel}).`,
+    );
+  }
+
   const tempDir = path.join(paths.temp, `render-${videoId}`);
   await fsp.rm(tempDir, { recursive: true, force: true });
   await fsp.mkdir(tempDir, { recursive: true });
@@ -556,15 +606,20 @@ export async function renderVideo(request: RenderRequest): Promise<RenderResult>
   try {
     for (let index = 0; index < sections.length; index += 1) {
       const section = sections[index]!;
-      const clip = await acquireClip(section.keywords, niche, videoId, usedThisRender, clipSource);
+      const clip =
+        provider === 'muapi'
+          ? await acquireAiClip(section, niche)
+          : await acquireClip(section.keywords, niche, videoId, usedThisRender, clipSource);
       const segmentPath = path.join(tempDir, `seg-${String(index).padStart(3, '0')}.mp4`);
       await buildSegment(clip.filePath, segmentPath, section.duration);
       segmentPaths.push(segmentPath);
-      const clipId = String(clip.video.id);
-      clipIds.push(clipId);
-      usedThisRender.add(clipId);
-      await store.markClipUsed(clipId, videoId);
-      report(4 + ((index + 1) / sections.length) * 66, `clip ${index + 1}/${sections.length}`);
+      clipIds.push(clip.clipId);
+      usedThisRender.add(clip.clipId);
+      await store.markClipUsed(clip.clipId, videoId);
+      report(
+        4 + ((index + 1) / sections.length) * 66,
+        `${provider === 'muapi' ? 'AI clip' : 'clip'} ${index + 1}/${sections.length}`,
+      );
     }
 
     report(72, 'concatenating clips');

@@ -24,6 +24,20 @@ interface SearchPayload {
   videos?: PexelsVideo[];
 }
 
+export interface PexelsPhoto {
+  /** Pexels photo id, used only for logging and the clip ledger. */
+  id: number;
+  /** Landscape image URL large enough for 1920x1080 after a crop. */
+  url: string;
+}
+
+interface PhotoSearchPayload {
+  photos?: Array<{
+    id?: number;
+    src?: { large2x?: string; large?: string; landscape?: string; original?: string };
+  }>;
+}
+
 const CACHE_TTL_MS = 10 * 60 * 1000;
 /** Cached clips must be at least this large; smaller files are treated as truncated downloads. */
 const MIN_CLIP_BYTES = 200_000;
@@ -91,6 +105,47 @@ export async function searchPexelsVideos(query: string, perPage = 10): Promise<P
 
   cache.set(cacheKey, { expiresAt: Date.now() + CACHE_TTL_MS, videos });
   return videos;
+}
+
+/**
+ * One landscape still for the AI image-to-video path (`CLIP_SOURCE=muapi`). The still is the first
+ * frame; Muapi animates it. Returns null when nothing usable comes back, so the caller can try the
+ * next keyword.
+ */
+export async function searchPexelsPhoto(query: string): Promise<PexelsPhoto | null> {
+  if (!config.pexelsApiKey) {
+    throw unavailable('PEXELS_API_KEY is not configured. Add a free Pexels API key to backend/.env.');
+  }
+
+  const trimmed = query.trim() || 'abstract background';
+  const url = new URL('https://api.pexels.com/v1/search');
+  url.searchParams.set('query', trimmed);
+  url.searchParams.set('per_page', '5');
+  url.searchParams.set('orientation', 'landscape');
+
+  const payload = await withRetry<PhotoSearchPayload>(
+    async () => {
+      const response = await fetch(url, { headers: { Authorization: config.pexelsApiKey } });
+      if (!response.ok) {
+        const detail = (await response.text()).slice(0, 300);
+        throw new AppError(
+          response.status === 401 ? 401 : 502,
+          `Pexels photo search failed (${response.status}). ${detail}`,
+          { retryable: response.status === 429 || response.status >= 500 },
+        );
+      }
+      return (await response.json()) as PhotoSearchPayload;
+    },
+    { attempts: 3, baseDelayMs: 700, label: `Pexels photo search "${trimmed}"` },
+  );
+
+  for (const photo of payload.photos ?? []) {
+    const link = photo?.src?.large2x ?? photo?.src?.landscape ?? photo?.src?.large ?? photo?.src?.original;
+    if (typeof photo?.id === 'number' && typeof link === 'string' && link.startsWith('https://')) {
+      return { id: photo.id, url: link };
+    }
+  }
+  return null;
 }
 
 export async function downloadClip(video: PexelsVideo): Promise<string> {
