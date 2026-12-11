@@ -58,6 +58,11 @@ export async function uploadRoutes(
     const query = request.query as { code?: string; error?: string };
 
     if (query.error) {
+      // Without this line a refused consent screen leaves no trace: Google redirects back with
+      // `error=` instead of `code=` and nothing is stored.
+      const message = `YouTube connection was refused by Google: ${query.error}`;
+      logger.warn(message);
+      await logStep(null, 'youtube', 'failed', message);
       return reply.redirect(`/?youtube=error&reason=${encodeURIComponent(query.error)}`);
     }
     if (!query.code) {
