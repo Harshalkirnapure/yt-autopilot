@@ -321,9 +321,12 @@ export function buildCaptionCues(sections: ScriptSection[]): CaptionCue[] {
   return cues;
 }
 
-/** Builds an .ass sidecar (burned into the video) from the shared caption cues. */
-export async function writeAssFile(sections: ScriptSection[], filePath: string): Promise<void> {
-  const events = buildCaptionCues(sections).map(
+/**
+ * Writes a script file for the given cues. Timings are absolute video seconds, so a per-segment
+ * file passes cues that already start at 0.
+ */
+export async function writeAssCues(cues: CaptionCue[], filePath: string): Promise<void> {
+  const events = cues.map(
     (cue) =>
       `Dialogue: 0,${assTime(cue.start)},${assTime(cue.end)},Caption,,0,0,0,,${wrapCaption(escapeAss(cue.text))}`,
   );
@@ -347,6 +350,11 @@ export async function writeAssFile(sections: ScriptSection[], filePath: string):
   ].join('\n');
 
   await fsp.writeFile(filePath, content, 'utf8');
+}
+
+/** Builds an .ass sidecar (burned into the video) from the shared caption cues. */
+export async function writeAssFile(sections: ScriptSection[], filePath: string): Promise<void> {
+  await writeAssCues(buildCaptionCues(sections), filePath);
 }
 
 /** `1:02:03,400` — SubRip timecodes are comma-separated and always millisecond-precision. */
@@ -510,12 +518,23 @@ function encoderOptions(crf: string): string[] {
   ];
 }
 
-async function buildSegment(clipPath: string, outPath: string, duration: number): Promise<void> {
+/**
+ * Renders one section. Captions are burned here, in the same encode as the scale/crop, so the final
+ * file is only remuxed (video copied) instead of being encoded a second time — the second full
+ * 1080p encode is what blew the render timeout on a small host.
+ */
+async function buildSegment(
+  clipPath: string,
+  outPath: string,
+  duration: number,
+  captionFile?: string,
+): Promise<void> {
   const seconds = Math.max(1.5, duration);
+  const filters = 'scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,fps=30';
   await runCommand(
     ffmpeg(clipPath)
       .inputOptions(['-stream_loop', '-1'])
-      .videoFilters('scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,fps=30')
+      .videoFilters(captionFile ? `${filters},subtitles=${captionFile}` : filters)
       .outputOptions([
         '-t',
         seconds.toFixed(3),
@@ -528,18 +547,18 @@ async function buildSegment(clipPath: string, outPath: string, duration: number)
   );
 }
 
-function buildMuxCommand(basePath: string, audioPath: string, outPath: string, captionFile?: string): FfmpegCommand {
-  const command = ffmpeg().input(basePath).input(audioPath);
-  if (captionFile) command.videoFilters(`subtitles=${captionFile}`);
-  return command
+/** Puts the finished video and the voiceover together without touching the video pixels. */
+function buildMuxCommand(basePath: string, audioPath: string, outPath: string): FfmpegCommand {
+  return ffmpeg()
+    .input(basePath)
+    .input(audioPath)
     .outputOptions([
       '-map',
       '0:v:0',
       '-map',
       '1:a:0',
-      ...encoderOptions('21'),
-      '-r',
-      '30',
+      '-c:v',
+      'copy',
       '-c:a',
       'aac',
       '-b:a',
@@ -611,6 +630,18 @@ export async function renderVideo(request: RenderRequest): Promise<RenderResult>
   const clipIds: string[] = [];
   const usedThisRender = new Set<string>();
   const store = getStore();
+  const allCues = buildCaptionCues(sections);
+  let captionsBurned = true;
+
+  /** Cues of one section, shifted so the first one starts at 0 for that segment's own encode. */
+  const cuesForSection = (section: ScriptSection): CaptionCue[] =>
+    allCues
+      .filter((cue) => cue.start >= section.start - 0.001 && cue.start < section.start + section.duration - 0.001)
+      .map((cue) => ({
+        text: cue.text,
+        start: Math.max(0, cue.start - section.start),
+        end: Math.min(cue.end, section.start + section.duration) - section.start,
+      }));
 
   try {
     for (let index = 0; index < sections.length; index += 1) {
@@ -620,7 +651,31 @@ export async function renderVideo(request: RenderRequest): Promise<RenderResult>
           ? await acquireAiClip(section, niche)
           : await acquireClip(section.keywords, niche, videoId, usedThisRender, clipSource);
       const segmentPath = path.join(tempDir, `seg-${String(index).padStart(3, '0')}.mp4`);
-      await buildSegment(clip.filePath, segmentPath, section.duration);
+      const cues = cuesForSection(section);
+      // The subtitle filter needs a path without a relative `..`, so the file sits next to the process.
+      const captionFile = `.yt-seg-${videoId}-${String(index).padStart(3, '0')}.ass`;
+      const segmentCaption = path.join(process.cwd(), captionFile);
+
+      if (cues.length > 0) {
+        try {
+          await writeAssCues(cues, segmentCaption);
+          await buildSegment(clip.filePath, segmentPath, section.duration, captionFile);
+        } catch (error) {
+          await fsp.rm(segmentPath, { force: true });
+          await buildSegment(clip.filePath, segmentPath, section.duration);
+          if (captionsBurned) {
+            captionsBurned = false;
+            const message = `Caption burn-in failed; this video plays without burned captions. ${errorMessage(error)}`;
+            logger.warn(message);
+            await logStep(videoId, 'render', 'warning', message);
+          }
+        } finally {
+          await fsp.rm(segmentCaption, { force: true });
+        }
+      } else {
+        await buildSegment(clip.filePath, segmentPath, section.duration);
+      }
+
       segmentPaths.push(segmentPath);
       clipIds.push(clip.clipId);
       usedThisRender.add(clip.clipId);
@@ -654,27 +709,9 @@ export async function renderVideo(request: RenderRequest): Promise<RenderResult>
     await writeAssFile(sections, captionPath);
     await writeSrtFile(sections, subtitlePath);
 
-    report(84, 'muxing audio and captions');
+    report(84, 'muxing audio');
     const videoPath = path.join(paths.videos, `${videoId}.mp4`);
-    const captionFilterName = `.yt-captions-${videoId}.ass`;
-    const localCaption = path.join(process.cwd(), captionFilterName);
-    await fsp.copyFile(captionPath, localCaption);
-
-    try {
-      await runCommand(buildMuxCommand(basePath, audioPath, videoPath, captionFilterName), 'mux with captions');
-    } catch (error) {
-      logger.warn(`Caption burn-in failed; muxing without burned captions. ${errorMessage(error)}`);
-      await logStep(
-        videoId,
-        'render',
-        'warning',
-        `Caption burn-in failed (${errorMessage(error)}). Captions are available as a .ass sidecar.`,
-      );
-      await fsp.rm(videoPath, { force: true });
-      await runCommand(buildMuxCommand(basePath, audioPath, videoPath), 'mux without captions');
-    } finally {
-      await fsp.rm(localCaption, { force: true });
-    }
+    await runCommand(buildMuxCommand(basePath, audioPath, videoPath), 'mux with audio');
 
     report(97, 'finalising');
     const stats = await fsp.stat(videoPath);
