@@ -19,6 +19,27 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     return { authenticated: true, approver: credential.name };
   });
 
+  /**
+   * Browser sign-in. A link cannot POST, and the OAuth flow needs the session cookie before it
+   * starts, so this sets the cookie from `?token=` and forwards to `next`.
+   */
+  app.get('/api/login', async (request, reply) => {
+    const query = request.query as { token?: string; next?: string };
+    const token = typeof query.token === 'string' ? query.token.trim() : '';
+    if (token === '') throw unauthorized('Add ?token=<API token> to the sign-in link.');
+    const credential = resolveCredential(token);
+    if (!credential) throw unauthorized('That API token is not valid.');
+
+    setSessionCookie(reply, credential.name);
+    // A same-site path only: an absolute URL would let the link forward the session anywhere.
+    const next =
+      typeof query.next === 'string' && query.next.startsWith('/') && !query.next.startsWith('//')
+        ? query.next
+        : null;
+    if (next) return reply.redirect(next);
+    return { authenticated: true, approver: credential.name };
+  });
+
   app.post('/api/logout', async (_request, reply) => {
     clearSessionCookie(reply);
     return { authenticated: false };

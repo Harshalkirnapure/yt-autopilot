@@ -208,3 +208,26 @@ test('editing approved content clears the approver along with the approval', asy
   assert.equal(edited.json().video.approved_at, null);
   assert.equal(edited.json().video.approved_by, null);
 });
+
+test('the sign-in link sets a cookie and forwards to a same-site path only', async () => {
+  const response = await app.inject({
+    method: 'GET',
+    url: '/api/login?token=test-token&next=/api/youtube/auth%3Fredirect%3D1',
+  });
+  assert.equal(response.statusCode, 302);
+  assert.equal(response.headers.location, '/api/youtube/auth?redirect=1');
+  const cookie = sessionCookie(response);
+
+  const videos = await app.inject({ method: 'GET', url: '/api/videos', headers: { cookie } });
+  assert.equal(videos.statusCode, 200, 'the browser session starts at the link');
+
+  // No open redirect: an absolute URL or a missing token must not forward the session.
+  const absolute = await app.inject({
+    method: 'GET',
+    url: '/api/login?token=test-token&next=//evil.example/x',
+  });
+  assert.equal(absolute.statusCode, 200);
+
+  const wrong = await app.inject({ method: 'GET', url: '/api/login?token=nope' });
+  assert.equal(wrong.statusCode, 401);
+});
