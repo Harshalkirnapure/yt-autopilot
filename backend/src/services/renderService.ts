@@ -1,11 +1,13 @@
+import path from 'node:path';
 import { Queue, Worker } from 'bullmq';
-import { config, inlineRenderWarning } from '../config.js';
+import { config, inlineRenderWarning, paths } from '../config.js';
 import { getStore } from '../db/index.js';
 import { badRequest, notFound } from '../utils/errors.js';
 import { errorMessage, logger } from '../utils/logger.js';
 import { notifyAdmin } from './alerts.js';
 import { renderVideo } from './ffmpeg.js';
 import { logStep } from './jobLog.js';
+import { uploadLimit, uploadToYouTube } from './youtube.js';
 
 const QUEUE_NAME = 'yt-render';
 
@@ -171,6 +173,9 @@ export async function processRenderJob(
       'success',
       `Rendered ${result.sections} sections using ${result.clipIds.length} clips (${result.durationSeconds.toFixed(1)}s).`,
     );
+    if (config.autoUploadPrivate) {
+      await autoUploadPrivate(videoId);
+    }
     await notifyAdmin(
       `Render finished for "${video.topic}". It is waiting for your review and explicit approval before publishing.`,
     );
@@ -183,6 +188,100 @@ export async function processRenderJob(
     throw error;
   } finally {
     inFlight.delete(jobId);
+  }
+}
+
+/**
+ * Uploads a freshly rendered video to YouTube as private, right after the render finishes.
+ *
+ * Best effort: a failed upload (no channel connected, quota full, network error) is logged and
+ * alerted, but the render stays completed so the video is not lost. Only private is allowed here;
+ * public publishing still needs human approval and YT_AUDIT_PASSED.
+ */
+async function autoUploadPrivate(videoId: string): Promise<void> {
+  const store = getStore();
+  let reservedAt: string | null = null;
+  let uploaded = false;
+
+  try {
+    const video = await store.getVideo(videoId);
+    if (!video || !video.video_path) return;
+    if (video.youtube_video_id) {
+      await logStep(videoId, 'upload', 'info', `Auto-upload skipped: already uploaded as ${video.youtube_video_id}.`);
+      return;
+    }
+    if (!video.seo_title) {
+      await logStep(videoId, 'upload', 'warning', 'Auto-upload skipped: the video has no SEO title.');
+      return;
+    }
+    const tokens = await store.getTokens();
+    if (!tokens || (!tokens.access_token && !tokens.refresh_token)) {
+      await logStep(videoId, 'upload', 'info', 'Auto-upload skipped: the YouTube channel is not connected.');
+      return;
+    }
+
+    const claim = await store.claimUploadSlot(videoId, { limit: uploadLimit() });
+    if (claim.status === 'already_uploaded') return;
+    if (claim.status === 'in_progress') {
+      await logStep(videoId, 'upload', 'info', 'Auto-upload skipped: an upload is already in progress.');
+      return;
+    }
+    if (claim.status === 'quota_exhausted') {
+      await logStep(videoId, 'upload', 'warning', 'Auto-upload skipped: the YouTube upload quota guard is full.');
+      return;
+    }
+    reservedAt = claim.reservedAt;
+
+    const result = await uploadToYouTube({
+      filePath: video.video_path,
+      title: video.seo_title,
+      description: video.seo_description ?? '',
+      tags: video.seo_tags ?? [],
+      privacyStatus: 'private',
+      thumbnailPath: video.thumbnail_path,
+      subtitlePath: path.join(paths.videos, `${videoId}.srt`),
+      quotaClaimed: true,
+    });
+    uploaded = true;
+
+    await store.updateVideo(videoId, {
+      youtube_video_id: result.youtubeVideoId,
+      privacy_status: result.privacyStatus,
+      status: 'uploaded',
+      uploaded_at: new Date().toISOString(),
+      error: null,
+      captions_uploaded: result.captionsUploaded,
+      caption_error: result.captionError,
+    });
+
+    await logStep(
+      videoId,
+      'upload',
+      'success',
+      `Auto-uploaded as private right after render: ${result.url}` +
+        `${result.thumbnailApplied ? ' (thumbnail set)' : ''}` +
+        `${result.captionsUploaded ? ' (caption track uploaded)' : ''}.`,
+    );
+    if (!result.captionsUploaded) {
+      await logStep(
+        videoId,
+        'caption',
+        'warning',
+        `Caption track not uploaded: ${result.captionError ?? 'unknown error'}`,
+      );
+    }
+  } catch (error) {
+    if (reservedAt && !uploaded) {
+      await store
+        .releaseUploadSlot(videoId, reservedAt)
+        .catch((releaseError: unknown) =>
+          logger.warn(`Could not release the auto-upload quota slot for ${videoId}: ${errorMessage(releaseError)}`),
+        );
+    }
+    const message = errorMessage(error);
+    await logStep(videoId, 'upload', 'failed', `Auto-upload after render failed: ${message}`);
+    await notifyAdmin(`Auto-upload after render failed for video ${videoId}: ${message}`, 'error');
+    logger.warn(`Auto-upload after render failed for video ${videoId}: ${message}`);
   }
 }
 

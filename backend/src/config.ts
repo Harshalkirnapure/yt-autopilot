@@ -206,6 +206,9 @@ export const config = {
   // Consecutive uploads without a caption track before the admin is alerted (and on each multiple).
   captionFailureAlertThreshold: envNumber('CAPTION_FAILURE_ALERT_THRESHOLD', 3),
   maxUploadsPerDay: envNumber('MAX_UPLOADS_PER_DAY', 6),
+  // Upload every rendered video to YouTube as private straight after the render finishes, so a
+  // host restart/deploy cannot lose it. Public publishing still needs approval and the audit flag.
+  autoUploadPrivate: envBool('AUTO_UPLOAD_PRIVATE', true),
 
   // Admin alerts
   telegramBotToken: envString('TELEGRAM_BOT_TOKEN'),

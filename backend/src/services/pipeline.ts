@@ -35,7 +35,7 @@ export interface PipelineResult {
 
 const TWENTY_HOURS_MS = 20 * 60 * 60 * 1000;
 
-/** One full automated run: topic → script → audio → SEO → render job. Never uploads. */
+/** One full automated run: topic → script → audio → SEO → render job. The render auto-uploads as private when AUTO_UPLOAD_PRIVATE is on; it never publishes. */
 export async function runDaily(options: PipelineOptions = {}): Promise<PipelineResult> {
   const store = getStore();
 
