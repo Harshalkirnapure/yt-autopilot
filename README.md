@@ -128,7 +128,7 @@ All values live in `backend/.env` (loaded from the working directory). See `back
 | `YT_DISCLOSE_SYNTHETIC_MEDIA` | Sends `status.containsSyntheticMedia: true` on upload and publish; keep it on (default `true`) |
 | `YT_CATEGORY_ID`, `MAX_UPLOADS_PER_DAY` | Upload defaults (default 6/day quota guard) |
 | `AUTO_UPLOAD_PRIVATE` | Upload each video as private right after render (default `true`; public still needs approval) |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PREFIX` | Cloudflare R2 media backup (optional). When set: MP3 is stored after TTS, MP4 + `.srt` after render, downloaded back before upload, and deleted after a successful upload. `R2_PREFIX` defaults to `yt-autopilot` |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET`, `R2_PREFIX` | Cloudflare R2 media backup (optional). When set: MP3 is stored after TTS, the custom thumbnail when saved, MP4 + `.srt` after render, downloaded back before upload, and deleted after a successful upload. `R2_PREFIX` defaults to `yt-autopilot` |
 | `YT_CAPTION_LANGUAGE` | BCP-47 language of the caption track uploaded from the rendered `.srt` (default `en`) |
 | `CAPTION_FAILURE_ALERT_THRESHOLD` | Consecutive uploads without a caption track before the admin is alerted, repeated at each further multiple (default 3) |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Admin alerts (failure + draft-ready notifications). Unset, each alert is stored as an `alert` row in the activity log instead |

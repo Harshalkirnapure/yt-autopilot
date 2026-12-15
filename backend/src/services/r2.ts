@@ -14,9 +14,9 @@ import { errorMessage, logger } from '../utils/logger.js';
 
 /**
  * Cloudflare R2 keeps the generated media safe across host restarts: the free host disk is wiped on
- * every deploy/restart. The voiceover MP3 is stored after TTS, the rendered MP4 and its caption
- * sidecar after the render, and the upload downloads them back before sending them to YouTube.
- * After a successful upload the objects are deleted again.
+ * every deploy/restart. The voiceover MP3 is stored after TTS, the custom thumbnail after it is
+ * saved, the rendered MP4 and its caption sidecar after the render, and the upload downloads them
+ * back before sending them to YouTube. After a successful upload the objects are deleted again.
  *
  * Every function is a no-op when R2 is not configured (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID,
  * R2_SECRET_ACCESS_KEY and R2_BUCKET all set), so local development and tests keep using disk only.
@@ -53,7 +53,15 @@ export const r2Keys = {
   audio: (videoId: string): string => objectKey(`audio/${videoId}.mp3`),
   video: (videoId: string): string => objectKey(`videos/${videoId}.mp4`),
   subtitle: (videoId: string): string => objectKey(`videos/${videoId}.srt`),
+  thumbnail: (videoId: string, ext: string): string => objectKey(`thumbnails/${videoId}.${ext}`),
 };
+
+/** `png` or `jpg` (also `jpeg`); defaults to png when the path has no known extension. */
+function thumbnailExt(filePath: string): string {
+  const ext = path.extname(filePath).toLowerCase().replace(/^\./, '');
+  if (ext === 'jpg' || ext === 'jpeg') return 'jpg';
+  return 'png';
+}
 
 async function putFile(localPath: string, key: string, contentType: string): Promise<void> {
   const stats = await fsp.stat(localPath);
@@ -150,6 +158,20 @@ export async function storeRenderInR2(
   }
 }
 
+/** Best effort: stores the custom thumbnail when it is saved. */
+export async function storeThumbnailInR2(videoId: string, filePath: string): Promise<boolean> {
+  if (!r2Configured()) return false;
+  const ext = thumbnailExt(filePath);
+  try {
+    await putFile(filePath, r2Keys.thumbnail(videoId, ext), ext === 'jpg' ? 'image/jpeg' : 'image/png');
+    logger.info(`Stored custom thumbnail in R2 for video ${videoId}.`);
+    return true;
+  } catch (error) {
+    logger.warn(`Could not store the custom thumbnail in R2 for video ${videoId}: ${errorMessage(error)}`);
+    return false;
+  }
+}
+
 /** Puts the MP3 back on local disk when a restart removed it. */
 export async function restoreAudioFromR2(videoId: string, localPath: string): Promise<boolean> {
   if (!r2Configured()) return false;
@@ -189,10 +211,58 @@ export async function restoreSubtitleFromR2(videoId: string, localPath: string):
   }
 }
 
-/** After a successful upload: removes the MP3, MP4 and caption sidecar from R2. */
+/**
+ * Before upload: downloads the custom thumbnail from R2 back to local disk. Returns the local path
+ * to use (the same extension, or the other one when only that copy exists). Null when no thumbnail
+ * is available anywhere.
+ */
+export async function restoreThumbnailFromR2(
+  videoId: string,
+  localPath: string | null | undefined,
+): Promise<string | null> {
+  if (!localPath) return null;
+  if (!r2Configured()) return fs.existsSync(localPath) ? localPath : null;
+
+  const ext = thumbnailExt(localPath);
+  const dir = path.dirname(localPath);
+  const base = path.join(dir, videoId);
+  const candidates =
+    ext === 'png'
+      ? [
+          { key: r2Keys.thumbnail(videoId, 'png'), file: localPath },
+          { key: r2Keys.thumbnail(videoId, 'jpg'), file: `${base}.jpg` },
+        ]
+      : [
+          { key: r2Keys.thumbnail(videoId, 'jpg'), file: `${base}.jpg` },
+          { key: r2Keys.thumbnail(videoId, 'png'), file: `${base}.png` },
+        ];
+
+  for (const candidate of candidates) {
+    try {
+      const found = await getFile(candidate.key, candidate.file);
+      if (found) {
+        logger.info(`Downloaded custom thumbnail from R2 for upload of video ${videoId}.`);
+        return candidate.file;
+      }
+    } catch (error) {
+      logger.warn(`Could not download the custom thumbnail from R2 for video ${videoId}: ${errorMessage(error)}`);
+      break;
+    }
+  }
+
+  return fs.existsSync(localPath) ? localPath : null;
+}
+
+/** After a successful upload: removes the MP3, MP4, caption sidecar and custom thumbnail from R2. */
 export async function deleteMediaFromR2(videoId: string): Promise<void> {
   if (!r2Configured()) return;
-  const keys = [r2Keys.video(videoId), r2Keys.audio(videoId), r2Keys.subtitle(videoId)];
+  const keys = [
+    r2Keys.video(videoId),
+    r2Keys.audio(videoId),
+    r2Keys.subtitle(videoId),
+    r2Keys.thumbnail(videoId, 'png'),
+    r2Keys.thumbnail(videoId, 'jpg'),
+  ];
   const results = await Promise.allSettled(keys.map((key) => removeFile(key)));
   const failed = results.filter((result) => result.status === 'rejected');
   if (failed.length > 0) {

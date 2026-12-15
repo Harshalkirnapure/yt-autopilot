@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { getStore } from '../db/index.js';
 import { logStep } from '../services/jobLog.js';
+import { storeThumbnailInR2 } from '../services/r2.js';
 import { saveThumbnail } from '../services/thumbnail.js';
 import { notFound } from '../utils/errors.js';
 import { publicUploadUrl } from '../utils/urls.js';
@@ -21,6 +22,7 @@ export async function thumbnailRoutes(app: FastifyInstance): Promise<void> {
     const saved = await saveThumbnail(videoId, image);
     const updated = await store.updateVideo(videoId, { thumbnail_path: saved.filePath });
     await logStep(videoId, 'thumbnail', 'success', `Thumbnail saved (${Math.round(saved.bytes / 1024)} KB).`);
+    await storeThumbnailInR2(videoId, saved.filePath);
 
     return {
       thumbnailPath: saved.filePath,

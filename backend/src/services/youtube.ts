@@ -6,7 +6,12 @@ import { config } from '../config.js';
 import { getStore } from '../db/index.js';
 import { badRequest, unauthorized, unavailable, upstreamError } from '../utils/errors.js';
 import { errorMessage, logger } from '../utils/logger.js';
-import { deleteMediaFromR2, restoreSubtitleFromR2, restoreVideoFromR2 } from './r2.js';
+import {
+  deleteMediaFromR2,
+  restoreSubtitleFromR2,
+  restoreThumbnailFromR2,
+  restoreVideoFromR2,
+} from './r2.js';
 
 const SCOPES = [
   'https://www.googleapis.com/auth/youtube.upload',
@@ -265,12 +270,15 @@ export async function uploadToYouTube(
   input: UploadInput,
   deps: UploadDependencies = {},
 ): Promise<UploadResult> {
-  // The MP4 and caption sidecar live in R2 when the host disk was wiped: download them back first.
+  // The MP4, caption sidecar and custom thumbnail live in R2 when the host disk was wiped: download
+  // them back first.
+  let thumbnailPath = input.thumbnailPath ?? null;
   if (input.videoId) {
     await restoreVideoFromR2(input.videoId, input.filePath);
     if (input.subtitlePath) {
       await restoreSubtitleFromR2(input.videoId, input.subtitlePath);
     }
+    thumbnailPath = await restoreThumbnailFromR2(input.videoId, thumbnailPath);
   }
 
   if (!fs.existsSync(input.filePath)) {
@@ -324,15 +332,15 @@ export async function uploadToYouTube(
   if (!youtubeVideoId) throw upstreamError('YouTube accepted the upload but returned no video id.');
 
   let thumbnailApplied = false;
-  if (input.thumbnailPath) {
+  if (thumbnailPath) {
     try {
-      const stats = await fsp.stat(input.thumbnailPath);
+      const stats = await fsp.stat(thumbnailPath);
       if (stats.size > 2 * 1024 * 1024) {
         logger.warn('Thumbnail exceeds YouTube\'s 2 MB limit; uploading the video without a custom thumbnail.');
       } else {
         await youtube.thumbnails.set({
           videoId: youtubeVideoId,
-          media: { body: fs.createReadStream(input.thumbnailPath) },
+          media: { body: fs.createReadStream(thumbnailPath) },
         });
         thumbnailApplied = true;
       }
