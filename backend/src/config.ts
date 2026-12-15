@@ -234,6 +234,14 @@ export const config = {
   renderTimeoutMs: envNumber('RENDER_TIMEOUT_MS', 30 * 60 * 1000),
   /** x264 thread cap: a small host (Render free has 512 MB) is killed by the default thread count. */
   ffmpegThreads: Math.max(1, envNumber('FFMPEG_THREADS', 1)),
+  /**
+   * Output frame for rendered videos. The 1080p/30/veryfast default is slow on a 0.1-CPU host
+   * (~2-3 min per clip); 720p at 24 fps with a faster preset cuts the render by about 3x.
+   */
+  renderHeight: Math.min(1080, Math.max(360, Math.round(envNumber('RENDER_HEIGHT', 1080) / 2) * 2)),
+  renderFps: Math.min(60, Math.max(15, Math.round(envNumber('RENDER_FPS', 30)))),
+  renderPreset: envString('RENDER_PRESET', 'veryfast'),
+  renderCrf: envString('RENDER_CRF', '20'),
   maxUploadsPerDayHardLimit: 6,
 } as const;
 

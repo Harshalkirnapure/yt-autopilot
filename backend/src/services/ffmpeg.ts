@@ -504,18 +504,22 @@ async function acquireAiClip(section: ScriptSection, niche: string): Promise<Acq
   return { clipId: `photo-${photo.id}`, filePath: good.filePath };
 }
 
+const X264_PRESETS = new Set(['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow']);
+
 /**
  * x264 options for a small host. The defaults buffer ~40 lookahead and 3 reference frames at
  * 1080p (~120 MB on their own), which is what killed the process on a 512 MB instance.
+ * Preset and CRF come from env so a slow host can trade a little quality for speed.
  */
-function encoderOptions(crf: string): string[] {
+function encoderOptions(): string[] {
+  const preset = X264_PRESETS.has(config.renderPreset) ? config.renderPreset : 'veryfast';
   return [
     '-c:v',
     'libx264',
     '-preset',
-    'veryfast',
+    preset,
     '-crf',
-    crf,
+    config.renderCrf,
     '-threads',
     String(config.ffmpegThreads),
     '-filter_threads',
@@ -539,7 +543,9 @@ async function buildSegment(
   captionFile?: string,
 ): Promise<void> {
   const seconds = Math.max(1.5, duration);
-  const filters = 'scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,setsar=1,fps=30';
+  const height = config.renderHeight;
+  const width = Math.round((height * 16) / 9 / 2) * 2;
+  const filters = `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},setsar=1,fps=${config.renderFps}`;
   await runCommand(
     ffmpeg(clipPath)
       .inputOptions(['-stream_loop', '-1'])
@@ -548,7 +554,7 @@ async function buildSegment(
         '-t',
         seconds.toFixed(3),
         '-an',
-        ...encoderOptions('20'),
+        ...encoderOptions(),
         '-y',
       ])
       .output(outPath),
