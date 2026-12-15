@@ -1,28 +1,22 @@
-import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import { auditActor } from '../auth.js';
-import { config, paths } from '../config.js';
+import { config } from '../config.js';
 import { getStore } from '../db/index.js';
-import { alertOnCaptionFailureStreak } from '../services/alerts.js';
 import { logStep } from '../services/jobLog.js';
+import { uploadVideo } from '../services/uploadService.js';
 import {
   buildAuthUrl,
   handleOAuthCallback,
   setVideoPrivacy,
-  uploadLimit,
   uploadQuota,
-  uploadToYouTube,
   youtubeConfigured,
   type UploadDependencies,
   type UploadPrivacy,
 } from '../services/youtube.js';
-import { badRequest, conflict, forbidden, notFound, tooManyRequests } from '../utils/errors.js';
+import { badRequest, forbidden, notFound } from '../utils/errors.js';
 import { errorMessage, logger } from '../utils/logger.js';
 import { serializeVideo } from '../utils/urls.js';
 import { optionalBoolean, optionalEnum, requireString } from '../utils/validate.js';
-
-/** In-process guard so a double-click is rejected before it can reserve a quota slot. */
-const uploadsInFlight = new Set<string>();
 
 export interface UploadRouteOptions {
   /**
@@ -111,125 +105,30 @@ export async function uploadRoutes(
     // Deliberate escape hatch: re-upload a video that already has a YouTube id.
     const replace = optionalBoolean(body, 'replace') ?? false;
 
-    const store = getStore();
-    const video = await store.getVideo(videoId);
-    if (!video) throw notFound(`Video ${videoId} not found.`);
-    if (!video.video_path) throw badRequest('Render the MP4 before uploading.');
-    if (!video.seo_title) throw badRequest('Generate SEO metadata before uploading.');
-
-    // A double-click or a retry after a timeout must never create a second YouTube video or spend
-    // a second slot of the daily quota.
-    if (video.youtube_video_id && !replace) {
-      throw conflict(
-        `This video is already uploaded as ${video.youtube_video_id}. Send "replace": true to upload it again as a new YouTube video.`,
-      );
-    }
-    if (uploadsInFlight.has(videoId)) {
-      throw conflict('An upload for this video is already in progress. Wait for it to finish.');
+    const outcome = await uploadVideo({
+      videoId,
+      privacyStatus,
+      mode: 'manual',
+      replace,
+      deps: uploadDependencies,
+    });
+    if (outcome.status !== 'uploaded') {
+      // Manual mode throws instead of returning a skip or failure.
+      throw new Error(outcome.message);
     }
 
-    uploadsInFlight.add(videoId);
-    let reservedAt: string | null = null;
-    let uploaded = false;
-
-    try {
-      // Atomic claim: duplicate / in-flight / quota are decided in one store operation, so two
-      // concurrent requests cannot both take the last quota slot.
-      const claim = await store.claimUploadSlot(videoId, { limit: uploadLimit(), replace });
-      if (claim.status === 'already_uploaded') {
-        throw conflict(
-          `This video is already uploaded as ${claim.youtubeVideoId}. Send "replace": true to upload it again as a new YouTube video.`,
-        );
-      }
-      if (claim.status === 'in_progress') {
-        throw conflict(
-          `An upload for this video is already in progress (started ${claim.since}). Wait for it to finish instead of retrying.`,
-        );
-      }
-      if (claim.status === 'quota_exhausted') {
-        throw tooManyRequests(
-          `YouTube upload quota guard reached (${claim.used}/${claim.limit} uploads in the last 24h). Try again after the quota resets.`,
-        );
-      }
-      reservedAt = claim.reservedAt;
-
-      const result = await uploadToYouTube({
-        videoId,
-        filePath: video.video_path,
-        title: video.seo_title,
-        description: video.seo_description ?? '',
-        tags: video.seo_tags ?? [],
-        privacyStatus,
-        thumbnailPath: video.thumbnail_path,
-        // Written by the render from the same cues as the burned captions.
-        subtitlePath: path.join(paths.videos, `${videoId}.srt`),
-        quotaClaimed: true,
-      }, uploadDependencies);
-      uploaded = true;
-
-      const updated = await store.updateVideo(videoId, {
-        youtube_video_id: result.youtubeVideoId,
-        privacy_status: result.privacyStatus,
-        status: 'uploaded',
-        uploaded_at: new Date().toISOString(),
-        error: null,
-        // Kept on the row: a caption track that silently stops uploading must be visible later, in
-        // the API and the review step, not only in this process's log.
-        captions_uploaded: result.captionsUploaded,
-        caption_error: result.captionError,
-      });
-
-      const disclosure = result.syntheticMediaDisclosed
-        ? 'Altered/synthetic media disclosed to YouTube.'
-        : 'WARNING: YT_DISCLOSE_SYNTHETIC_MEDIA is off, so no altered/synthetic disclosure was sent.';
-
-      await logStep(
-        videoId,
-        'upload',
-        'success',
-        `Uploaded as ${result.privacyStatus}: ${result.url}${result.thumbnailApplied ? ' (thumbnail set)' : ''}` +
-          `${result.captionsUploaded ? ' (caption track uploaded)' : ''}. ${disclosure}`,
-      );
-
-      if (!result.captionsUploaded) {
-        await logStep(
-          videoId,
-          'caption',
-          'warning',
-          `Caption track not uploaded: ${result.captionError ?? 'unknown error'}`,
-        );
-        // Best effort: an alert must never turn a successful upload into a failed request.
-        const streak = await store.captionFailureStreak();
-        await alertOnCaptionFailureStreak(streak, result.captionError).catch((alertError: unknown) =>
-          logger.warn(`Could not raise the caption failure alert: ${errorMessage(alertError)}`),
-        );
-      }
-
-      return {
-        youtubeVideoId: result.youtubeVideoId,
-        privacyStatus: result.privacyStatus,
-        url: result.url,
-        thumbnailApplied: result.thumbnailApplied,
-        captionsUploaded: result.captionsUploaded,
-        captionError: result.captionError,
-        syntheticMediaDisclosure: result.syntheticMediaDisclosed,
-        video: serializeVideo(updated),
-        approvalRequired: true,
-      };
-    } catch (error) {
-      // Give the quota slot back only when no YouTube video was created: a failed insert must not
-      // burn one of the day's uploads, and a successful one must never be forgotten.
-      if (reservedAt && !uploaded) {
-        await store
-          .releaseUploadSlot(videoId, reservedAt)
-          .catch((releaseError: unknown) =>
-            logger.warn(`Could not release the upload quota slot for ${videoId}: ${errorMessage(releaseError)}`),
-          );
-      }
-      throw error;
-    } finally {
-      uploadsInFlight.delete(videoId);
-    }
+    const { result, video: updated } = outcome;
+    return {
+      youtubeVideoId: result.youtubeVideoId,
+      privacyStatus: result.privacyStatus,
+      url: result.url,
+      thumbnailApplied: result.thumbnailApplied,
+      captionsUploaded: result.captionsUploaded,
+      captionError: result.captionError,
+      syntheticMediaDisclosure: result.syntheticMediaDisclosed,
+      video: serializeVideo(updated),
+      approvalRequired: true,
+    };
   });
 
   app.post('/api/youtube/publish/:videoId', async (request) => {
