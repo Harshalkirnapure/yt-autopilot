@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { Queue, Worker } from 'bullmq';
 import { config, inlineRenderWarning, paths } from '../config.js';
@@ -7,6 +8,7 @@ import { errorMessage, logger } from '../utils/logger.js';
 import { notifyAdmin } from './alerts.js';
 import { renderVideo } from './ffmpeg.js';
 import { logStep } from './jobLog.js';
+import { restoreAudioFromR2, storeRenderInR2 } from './r2.js';
 import { uploadLimit, uploadToYouTube } from './youtube.js';
 
 const QUEUE_NAME = 'yt-render';
@@ -145,6 +147,11 @@ export async function processRenderJob(
     if (!video.audio_path) throw badRequest('The video has no voiceover audio.');
     if (!video.script?.trim()) throw badRequest('The video has no script.');
 
+    // The free host wipes its disk on restart: bring the MP3 back from R2 when it is gone.
+    if (!fs.existsSync(video.audio_path) && (await restoreAudioFromR2(videoId, video.audio_path))) {
+      await logStep(videoId, 'render', 'info', 'Voiceover MP3 restored from R2 before rendering.');
+    }
+
     const result = await render({
       videoId,
       audioPath: video.audio_path,
@@ -173,6 +180,8 @@ export async function processRenderJob(
       'success',
       `Rendered ${result.sections} sections using ${result.clipIds.length} clips (${result.durationSeconds.toFixed(1)}s).`,
     );
+    // Keep the MP4 and its captions safe before the host can restart; the upload downloads them back.
+    await storeRenderInR2(videoId, result.videoPath, result.subtitlePath);
     if (config.autoUploadPrivate) {
       await autoUploadPrivate(videoId);
     }
@@ -233,6 +242,7 @@ async function autoUploadPrivate(videoId: string): Promise<void> {
     reservedAt = claim.reservedAt;
 
     const result = await uploadToYouTube({
+      videoId,
       filePath: video.video_path,
       title: video.seo_title,
       description: video.seo_description ?? '',

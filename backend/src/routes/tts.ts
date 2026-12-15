@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { getStore } from '../db/index.js';
 import { synthesizeSpeech } from '../services/edgeTts.js';
 import { logStep } from '../services/jobLog.js';
+import { storeAudioInR2 } from '../services/r2.js';
 import { notFound } from '../utils/errors.js';
 import { publicUploadUrl, serializeVideo } from '../utils/urls.js';
 import { optionalString, requireString } from '../utils/validate.js';
@@ -41,6 +42,7 @@ export async function ttsRoutes(app: FastifyInstance): Promise<void> {
       'success',
       `Voiceover generated with ${speech.provider} (${speech.voice}, ${Math.round(speech.bytes / 1024)} KB).`,
     );
+    await storeAudioInR2(video.id, speech.filePath);
 
     return {
       videoId: video.id,

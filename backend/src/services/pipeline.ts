@@ -5,6 +5,7 @@ import { errorMessage, logger } from '../utils/logger.js';
 import { notifyAdmin } from './alerts.js';
 import { synthesizeSpeech } from './edgeTts.js';
 import { logStep } from './jobLog.js';
+import { storeAudioInR2 } from './r2.js';
 import { enqueueRender, type RenderFn } from './renderService.js';
 import { generateScript } from './scriptService.js';
 import { generateSeo } from './seoService.js';
@@ -120,6 +121,7 @@ async function runPipeline(options: PipelineOptions): Promise<PipelineResult> {
       'success',
       `Voiceover generated with ${speech.provider} (${speech.voice}, ${speech.bytes} bytes).`,
     );
+    await storeAudioInR2(video.id, speech.filePath);
 
     const seo = await generateSeo({ topic: chosen.title, niche, audience, language });
     await store.updateVideo(video.id, {

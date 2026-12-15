@@ -6,6 +6,7 @@ import { config } from '../config.js';
 import { getStore } from '../db/index.js';
 import { badRequest, unauthorized, unavailable, upstreamError } from '../utils/errors.js';
 import { errorMessage, logger } from '../utils/logger.js';
+import { deleteMediaFromR2, restoreSubtitleFromR2, restoreVideoFromR2 } from './r2.js';
 
 const SCOPES = [
   'https://www.googleapis.com/auth/youtube.upload',
@@ -161,6 +162,8 @@ export async function uploadQuota(): Promise<{ used: number; limit: number; rema
 }
 
 export interface UploadInput {
+  /** Used to fetch the media back from R2 before upload and to delete it after. */
+  videoId?: string;
   filePath: string;
   title: string;
   description: string;
@@ -262,6 +265,14 @@ export async function uploadToYouTube(
   input: UploadInput,
   deps: UploadDependencies = {},
 ): Promise<UploadResult> {
+  // The MP4 and caption sidecar live in R2 when the host disk was wiped: download them back first.
+  if (input.videoId) {
+    await restoreVideoFromR2(input.videoId, input.filePath);
+    if (input.subtitlePath) {
+      await restoreSubtitleFromR2(input.videoId, input.subtitlePath);
+    }
+  }
+
   if (!fs.existsSync(input.filePath)) {
     throw badRequest('The rendered MP4 is missing from disk. Render the video again before uploading.');
   }
@@ -333,6 +344,11 @@ export async function uploadToYouTube(
   const caption = input.subtitlePath
     ? await uploadCaptionTrack(youtube, youtubeVideoId, input.subtitlePath)
     : { uploaded: false, error: null };
+
+  // The video is on YouTube now: remove the temporary copies from R2.
+  if (input.videoId) {
+    await deleteMediaFromR2(input.videoId);
+  }
 
   return {
     youtubeVideoId,

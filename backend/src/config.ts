@@ -158,6 +158,12 @@ export const config = {
   approverTokens: parseApproverTokens(envString('APPROVER_TOKENS'), approverName),
 
   // Persistence
+  // Cloudflare R2 (S3-compatible) keeps the generated MP3/MP4 safe across host restarts.
+  r2AccountId: envString('R2_ACCOUNT_ID'),
+  r2AccessKeyId: envString('R2_ACCESS_KEY_ID'),
+  r2SecretAccessKey: envString('R2_SECRET_ACCESS_KEY'),
+  r2Bucket: envString('R2_BUCKET'),
+  r2Prefix: envString('R2_PREFIX', 'yt-autopilot'),
   databaseUrl: envString('DATABASE_URL'),
   mongoUrl: envString('MONGODB_URI'),
   databaseSsl: envBool('DATABASE_SSL', false),
@@ -328,6 +334,7 @@ export interface ConfigStatus {
   gemini: boolean;
   pexels: boolean;
   muapi: boolean;
+  r2: boolean;
   youtube: boolean;
   tts: string;
   alerts: boolean;
@@ -340,6 +347,7 @@ export function configStatus(): ConfigStatus {
     gemini: Boolean(config.geminiApiKey),
     pexels: Boolean(config.pexelsApiKey),
     muapi: Boolean(config.muapiApiKey),
+    r2: Boolean(config.r2AccountId && config.r2AccessKeyId && config.r2SecretAccessKey && config.r2Bucket),
     youtube: Boolean(config.ytClientId && config.ytClientSecret),
     tts: config.ttsProvider === 'google' ? 'google' : config.ttsProvider === 'gemini' ? 'gemini' : 'edge',
     alerts: Boolean(config.telegramBotToken && config.telegramChatId),

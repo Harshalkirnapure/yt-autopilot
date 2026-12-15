@@ -154,6 +154,7 @@ export async function uploadRoutes(
       reservedAt = claim.reservedAt;
 
       const result = await uploadToYouTube({
+        videoId,
         filePath: video.video_path,
         title: video.seo_title,
         description: video.seo_description ?? '',
