@@ -440,6 +440,7 @@ async function acquireClip(
     ),
   ];
   const candidates = new Map<number, PexelsVideo>();
+  const failed = new Set<number>();
 
   for (const query of queries) {
     const videos = await clipSource.search(query, 10);
@@ -448,13 +449,21 @@ async function acquireClip(
       candidates.set(video.id, video);
       const clipId = String(video.id);
       if (usedThisRender.has(clipId) || (await store.isClipUsed(clipId))) continue;
-      const filePath = await clipSource.download(video);
-      return { clipId, filePath };
+      try {
+        const filePath = await clipSource.download(video);
+        return { clipId, filePath };
+      } catch (error) {
+        // One broken stock file must not stop the whole render; try the next candidate.
+        failed.add(video.id);
+        const message = `Skipping Pexels clip ${clipId}: ${error instanceof Error ? error.message : String(error)}`;
+        logger.warn(message);
+        await logStep(videoId, 'render', 'warning', message);
+      }
     }
   }
 
-  if (candidates.size > 0) {
-    const pool = [...candidates.values()];
+  const pool = [...candidates.values()].filter((video) => !failed.has(video.id));
+  if (pool.length > 0) {
     // Prefer a clip this render has not shown yet so adjacent sections do not repeat footage.
     const fallback = pool.find((video) => !usedThisRender.has(String(video.id))) ?? pool[0]!;
     const message = `Every Pexels result for "${queries[0] ?? niche}" is already in the dedupe ledger; reused clip ${fallback.id}.`;
